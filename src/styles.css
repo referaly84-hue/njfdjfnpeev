@@ -403,6 +403,9 @@ a.fxl{color:inherit}a.fxl:hover{background:var(--soft);text-decoration:none}
 .cup-br-pair>.cup-br-slot:last-child::after{content:"";position:absolute;right:0;top:0;bottom:50%;border-right:1.5px solid #9ab0a1;pointer-events:none}
 .cup-br-single-col{flex:1;display:flex;flex-direction:column;justify-content:space-around}
 .cup-br-single-col>.cup-br-slot{flex:1;display:flex;align-items:center;position:relative;padding:6px 0}
+.cup-br-pass-col{flex:1;display:flex;flex-direction:column;justify-content:space-around}
+.cup-br-pass-col>.cup-br-slot{flex:1;display:flex;align-items:center;position:relative;padding:6px 32px 6px 0}
+.cup-br-pass-col>.cup-br-slot::after{content:"";position:absolute;right:0;top:50%;width:32px;border-top:1.5px solid #9ab0a1;pointer-events:none}
 .cup-br-convergence{display:flex;align-items:stretch}
 .cup-br-fork{width:28px;position:relative;flex-shrink:0}
 .cup-br-fork.dual::before{content:"";position:absolute;left:0;top:25%;bottom:25%;width:14px;border-top:1.5px solid #9ab0a1;border-bottom:1.5px solid #9ab0a1;border-right:1.5px solid #9ab0a1;pointer-events:none}

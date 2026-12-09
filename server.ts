@@ -1206,6 +1206,11 @@ function resolveMatchTieBreakerRule(target: any) {
   const comp = String(target?.comp || "").trim().toLowerCase();
   const isFriendlyLike = comp === FRIENDLY_COMP || comp === "friendly" || comp === "intra_squad" || !!target?.intraSquad || !!target?.friendlyId || (!comp && target && ("conditions" in target || "tieBreakerMode" in target || "friendlyTieBreaker" in target));
   if (!isFriendlyLike) {
+    if (comp === "cup" && target?.cupPath === "rpl_playoff") {
+      const legNum = Number(target?.leg || target?.playoffLeg || 0);
+      if (legNum === 1) return buildRule("none", 2, 15, false, 5, false);
+      if (legNum === 2) return buildRule("playoff", 2, 15, false, 5, false);
+    }
     if (comp === "cup" || comp === "supercup") return buildRule("penalties", 2, 15, false, 5, false);
     if (comp === "playoff" || comp === "playoff_rpl_fnl") return buildRule("playoff", 2, 15, false, 5, false);
     return buildRule("none", 2, 15, false, 5, false);
@@ -14193,10 +14198,16 @@ function roundLabel(f) {
       return qr != null ? `\u041F\u0443\u0442\u044C \u0440\u0435\u0433\u0438\u043E\u043D\u043E\u0432 \xB7 ${qr}-\u0439 \u043E\u0442\u0431\u043E\u0440\u043E\u0447\u043D\u044B\u0439 \u0440\u0430\u0443\u043D\u0434` : (f.stage || "\u041F\u0443\u0442\u044C \u0440\u0435\u0433\u0438\u043E\u043D\u043E\u0432");
     }
     if (f.cupPath === "rpl_playoff") {
-      return `\u041F\u0443\u0442\u044C \u0420\u041F\u041B \xB7 1/8 \u0444\u0438\u043D\u0430\u043B\u0430`;
+      if (f.cupStage === "rpl_playoff_qf") return "Путь РПЛ · 1/4 финала";
+      if (f.cupStage === "rpl_playoff_sf") return "Финал Пути РПЛ";
+      return "Путь РПЛ · 1/8 финала";
     }
     if (f.cupPath === "regions_playoff") {
-      return `\u041F\u0443\u0442\u044C \u0440\u0435\u0433\u0438\u043E\u043D\u043E\u0432 \xB7 1/8 \u0444\u0438\u043D\u0430\u043B\u0430`;
+      if (f.cupStage === "regions_r16_p2") return "Путь регионов · 1/8 финала (Этап 2)";
+      if (f.cupStage === "regions_qf") return "Путь регионов · 1/4 финала";
+      if (f.cupStage === "regions_sf") return "Путь регионов · 1/2 финала";
+      if (f.cupStage === "regions_final") return "Финал Пути регионов";
+      return "Путь регионов · 1/8 финала";
     }
     if (f.stage) return String(f.stage);
     if (f.round != null) {
@@ -24094,7 +24105,22 @@ ${esc(k.text)}
 }
 function checkPlayoffShootout(f, m: any = null) {
   const isTrnPo = String(f.comp || "").startsWith("tournament_") && !!f.tournamentPlayoff;
-  if (f.comp !== "playoff" && f.comp !== "playoff_rpl_fnl" && !isTrnPo) return;
+  const isCupRplTwoLeg = f.comp === "cup" && f.cupPath === "rpl_playoff" && (Number(f.leg) === 1 || Number(f.leg) === 2);
+  if (f.comp !== "playoff" && f.comp !== "playoff_rpl_fnl" && !isTrnPo && !isCupRplTwoLeg) return;
+  if (isCupRplTwoLeg) {
+    if (Number(f.leg) === 2) {
+      const leg1 = db.fixtures.find((x) => x.comp === "cup" && x.season === f.season && x.tieId === f.tieId && Number(x.leg) === 1);
+      if (leg1 && (leg1.status === "done" || leg1.hg !== null)) {
+        const teamH = f.home;
+        const aggH = (leg1.home === teamH ? (leg1.hg || 0) : (leg1.ag || 0)) + (f.hg || 0);
+        const aggA = (leg1.home === teamH ? (leg1.ag || 0) : (leg1.hg || 0)) + (f.ag || 0);
+        if (aggH === aggA && !f.pen) {
+          f.pen = shootout(f, m);
+        }
+      }
+    }
+    return;
+  }
   if (f.playoffLeg === 2) {
     const leg1 = db.fixtures.find((x) => x.season === f.season && x.playoffTieId === f.playoffTieId && x.playoffLeg === 1);
     if (leg1 && (leg1.status === "done" || leg1.hg !== null)) {
@@ -25922,6 +25948,50 @@ function advanceCup() {
     const r6Meta = db.cupState2026.regionsRounds?.find((qr) => qr.round === 6);
     if (r6Meta) r6Meta.completed = true;
   }
+  const shuffleCup = <T,>(arr: T[]): T[] => {
+    const copy = [...arr];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
+  };
+  const pickCrossGroupDerangement = (groups = ["A", "B", "C", "D"]): string[] => {
+    const perms: string[][] = [];
+    const used = new Set<string>();
+    const cur: string[] = [];
+    const dfs = (idx: number) => {
+      if (idx === groups.length) {
+        perms.push([...cur]);
+        return;
+      }
+      for (const g of groups) {
+        if (g === groups[idx] || used.has(g)) continue;
+        used.add(g);
+        cur.push(g);
+        dfs(idx + 1);
+        cur.pop();
+        used.delete(g);
+      }
+    };
+    dfs(0);
+    return perms[Math.floor(Math.random() * perms.length)] || ["B", "A", "D", "C"];
+  };
+  const resolveTwoLegCupTie = (leg1: any, leg2: any): { winnerId: string | null; loserId: string | null } => {
+    if (!leg1 || !leg2) return { winnerId: null, loserId: null };
+    const teamA = leg2.home;
+    const teamB = leg2.away;
+    if (leg2.tech?.winner === "home") return { winnerId: leg2.home, loserId: leg2.away };
+    if (leg2.tech?.winner === "away") return { winnerId: leg2.away, loserId: leg2.home };
+    const gA = (leg1.home === teamA ? (leg1.hg || 0) : (leg1.ag || 0)) + (leg2.home === teamA ? (leg2.hg || 0) : (leg2.ag || 0));
+    const gB = (leg1.home === teamB ? (leg1.hg || 0) : (leg1.ag || 0)) + (leg2.home === teamB ? (leg2.hg || 0) : (leg2.ag || 0));
+    if (gA > gB) return { winnerId: teamA, loserId: teamB };
+    if (gB > gA) return { winnerId: teamB, loserId: teamA };
+    if (!leg2.pen) leg2.pen = shootout(leg2, getMatch(leg2.id));
+    const homeWonPen = leg2.pen?.winner === "home" || (leg2.pen?.winner !== "away" && Number(leg2.pen?.hg ?? 0) > Number(leg2.pen?.ag ?? 0));
+    return homeWonPen ? { winnerId: teamA, loserId: teamB } : { winnerId: teamB, loserId: teamA };
+  };
+
   const rplGroupFx = seasonFx().filter((f) => f.comp === "cup" && f.cupPath === "rpl_group");
   const allGroupsDone = rplGroupFx.length >= 48 && rplGroupFx.every((f) => f.status === "done");
   const existingR16 = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "rpl_playoff_r16");
@@ -25929,17 +25999,34 @@ function advanceCup() {
   const hasGroupTables = db.cupState2026.rplGroups?.["A"]?.table?.length >= 3 && db.cupState2026.rplGroups?.["B"]?.table?.length >= 3 && db.cupState2026.rplGroups?.["C"]?.table?.length >= 3 && db.cupState2026.rplGroups?.["D"]?.table?.length >= 3;
   if (allGroupsDone && hasGroupTables) {
     db.cupState2026.stage = "playoff_spring";
-    const tA = db.cupState2026.rplGroups["A"].table;
-    const tB = db.cupState2026.rplGroups["B"].table;
-    const tC = db.cupState2026.rplGroups["C"].table;
-    const tD = db.cupState2026.rplGroups["D"].table;
+    const groupTables: Record<string, any[]> = {
+      A: db.cupState2026.rplGroups["A"].table,
+      B: db.cupState2026.rplGroups["B"].table,
+      C: db.cupState2026.rplGroups["C"].table,
+      D: db.cupState2026.rplGroups["D"].table,
+    };
     if (!existingR16.length) {
-      const ties = [
-        { a: tA[0].id, b: tB[1].id, name: "1/8 финала Пути РПЛ · Пара 1" },
-        { a: tB[0].id, b: tA[1].id, name: "1/8 финала Пути РПЛ · Пара 2" },
-        { a: tC[0].id, b: tD[1].id, name: "1/8 финала Пути РПЛ · Пара 3" },
-        { a: tD[0].id, b: tC[1].id, name: "1/8 финала Пути РПЛ · Пара 4" }
-      ];
+      const winGroups = ["A", "B", "C", "D"];
+      const runnerGroups = pickCrossGroupDerangement(winGroups);
+      const ties = winGroups.map((wg, idx) => {
+        const rg = runnerGroups[idx];
+        return {
+          tieId: `r16_${idx + 1}`,
+          winGroup: wg,
+          runnerGroup: rg,
+          a: groupTables[wg][0].id,
+          b: groupTables[rg][1].id,
+          name: `1/8 финала Пути РПЛ · Пара ${idx + 1} (1${wg} — 2${rg})`,
+        };
+      });
+      db.cupState2026.playoffRpl = db.cupState2026.playoffRpl || {};
+      db.cupState2026.playoffRpl.r16Pairings = ties.map((t) => ({
+        tieId: t.tieId,
+        winGroup: t.winGroup,
+        runnerGroup: t.runnerGroup,
+        a: t.a,
+        b: t.b,
+      }));
       ties.forEach((tie, idx) => {
         const leg1Date = pickNonRplGameDate(ko(228), S());
         const fx1 = {
@@ -25948,7 +26035,7 @@ function advanceCup() {
           comp: "cup",
           cupPath: "rpl_playoff",
           cupStage: "rpl_playoff_r16",
-          tieId: `r16_${idx + 1}`,
+          tieId: tie.tieId,
           leg: 1,
           round: 201,
           label: `${tie.name} (1-й матч)`,
@@ -25970,7 +26057,7 @@ function advanceCup() {
           comp: "cup",
           cupPath: "rpl_playoff",
           cupStage: "rpl_playoff_r16",
-          tieId: `r16_${idx + 1}`,
+          tieId: tie.tieId,
           leg: 2,
           round: 202,
           label: `${tie.name} (Ответный матч)`,
@@ -25994,7 +26081,7 @@ function advanceCup() {
     const r6Winners = r6FxDone.map(winnerOf).filter(Boolean);
     const regionsReady = !hasRegionsQualFx || (r6Fx.length > 0 && r6Fx.every((f) => f.status === "done") && r6Winners.length >= 2);
     if (!existingRegR16.length && regionsReady) {
-      const thirdPlaces = [tA[2].id, tB[2].id, tC[2].id, tD[2].id];
+      const thirdPlaces = shuffleCup([groupTables["A"][2].id, groupTables["B"][2].id, groupTables["C"][2].id, groupTables["D"][2].id]);
       const regOpponents = r6Winners.length >= 4
         ? r6Winners.slice(0, 4)
         : r6Winners.length > 0
@@ -26009,11 +26096,10 @@ function advanceCup() {
           cupPath: "regions_playoff",
           cupStage: "regions_r16",
           round: 301,
-          label: "Путь регионов · 1/8 финала (на вылет)",
+          label: "Путь регионов · 1/8 финала (Этап 1 · на вылет)",
           date: pickNonRplGameDate(ko(235), S()),
           time: idx % 2 === 0 ? "17:00" : "19:30",
           home: regTid,
-          // Хозяин — клуб не из РПЛ!
           away: rplTid,
           status: "scheduled",
           hg: null,
@@ -26027,110 +26113,66 @@ function advanceCup() {
       save();
     }
   }
-  const existingQF = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "rpl_playoff_qf");
+
+  // Resolve 1/8 RPL winners -> 1/4 Пути РПЛ, and 1/8 RPL losers vs 1/8 Регионов winners -> 1/8 Пути регионов (Этап 2)
   const r16Done = existingR16.length >= 8 && existingR16.every((f) => f.status === "done");
   const regR16 = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "regions_r16");
   const regR16Done = regR16.length >= 4 && regR16.every((f) => f.status === "done");
-  if (r16Done && regR16Done && !existingQF.length) {
-    const rplWinners = [];
-    for (let i = 1; i <= 4; i++) {
-      const leg1 = existingR16.find((f) => f.tieId === `r16_${i}` && f.leg === 1);
-      const leg2 = existingR16.find((f) => f.tieId === `r16_${i}` && f.leg === 2);
-      if (leg1 && leg2) {
-        const teamA = leg2.home;
-        const teamB = leg1.home;
-        const gA = (leg1.ag || 0) + (leg2.hg || 0);
-        const gB = (leg1.hg || 0) + (leg2.ag || 0);
-        if (gA > gB) rplWinners.push(teamA);
-        else if (gB > gA) rplWinners.push(teamB);
-        else {
-          const w = leg2.pen?.winner === "home" ? teamA : teamB;
-          rplWinners.push(w);
-        }
-      }
-    }
-    const regWinners = regR16.map(winnerOf).filter(Boolean);
-    if (rplWinners.length >= 4) {
-      const qfTies = [
-        { a: rplWinners[0], b: rplWinners[1], name: "1/4 \u0444\u0438\u043D\u0430\u043B\u0430 \u041F\u0443\u0442\u0438 \u0420\u041F\u041B \xB7 \u041F\u0430\u0440\u0430 1" },
-        { a: rplWinners[2], b: rplWinners[3], name: "1/4 \u0444\u0438\u043D\u0430\u043B\u0430 \u041F\u0443\u0442\u0438 \u0420\u041F\u041B \xB7 \u041F\u0430\u0440\u0430 2" }
-      ];
-      qfTies.forEach((tie, idx) => {
-        const qfLeg1Date = pickNonRplGameDate(ko(263), S());
-        const f1 = {
-          id: uid(),
-          season: S(),
-          comp: "cup",
-          cupPath: "rpl_playoff",
-          cupStage: "rpl_playoff_qf",
-          tieId: `qf_${idx + 1}`,
-          leg: 1,
-          round: 211,
-          label: `${tie.name} (1-\u0439 \u043C\u0430\u0442\u0447)`,
-          date: qfLeg1Date,
-          time: idx === 0 ? "18:00" : "20:30",
-          home: tie.b,
-          away: tie.a,
-          status: "scheduled",
-          hg: null,
-          ag: null,
-          pos: 0
-        };
-        const qfLeg2Date = pickNonRplGameDate(ko(277), S());
-        const f2 = {
-          id: uid(),
-          season: S(),
-          comp: "cup",
-          cupPath: "rpl_playoff",
-          cupStage: "rpl_playoff_qf",
-          tieId: `qf_${idx + 1}`,
-          leg: 2,
-          round: 212,
-          label: `${tie.name} (\u041E\u0442\u0432\u0435\u0442\u043D\u044B\u0439 \u043C\u0430\u0442\u0447)`,
-          date: qfLeg2Date,
-          time: idx === 0 ? "18:00" : "20:30",
-          home: tie.a,
-          away: tie.b,
-          status: "scheduled",
-          hg: null,
-          ag: null,
-          pos: 0
-        };
-        assignReferee(f1);
-        assignReferee(f2);
-        db.fixtures.push(f1, f2);
-      });
-    }
-    if (regWinners.length >= 4) {
+  const existingQF = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "rpl_playoff_qf");
+  const existingRegR16P2 = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "regions_r16_p2");
+
+  const r16Outcomes = r16Done
+    ? [1, 2, 3, 4].map((i) => {
+        const leg1 = existingR16.find((f) => f.tieId === `r16_${i}` && Number(f.leg) === 1);
+        const leg2 = existingR16.find((f) => f.tieId === `r16_${i}` && Number(f.leg) === 2);
+        return resolveTwoLegCupTie(leg1, leg2);
+      })
+    : [];
+  const rplR16Winners = r16Outcomes.map((o) => o.winnerId).filter(Boolean) as string[];
+  const rplR16Losers = r16Outcomes.map((o) => o.loserId).filter(Boolean) as string[];
+
+  if (r16Done && !existingQF.length && rplR16Winners.length >= 4) {
+    const qfPool = shuffleCup(rplR16Winners);
+    const qfTies = [
+      { a: qfPool[0], b: qfPool[1], name: "1/4 финала Пути РПЛ · Пара 1" },
+      { a: qfPool[2], b: qfPool[3], name: "1/4 финала Пути РПЛ · Пара 2" }
+    ];
+    qfTies.forEach((tie, idx) => {
+      const qfLeg1Date = pickNonRplGameDate(ko(263), S());
       const f1 = {
         id: uid(),
         season: S(),
         comp: "cup",
-        cupPath: "regions_playoff",
-        cupStage: "regions_qf",
-        round: 311,
-        label: "\u041F\u0443\u0442\u044C \u0440\u0435\u0433\u0438\u043E\u043D\u043E\u0432 \xB7 1/4 \u0444\u0438\u043D\u0430\u043B\u0430 (\u043D\u0430 \u0432\u044B\u043B\u0435\u0442)",
-        date: ko(270),
-        time: "17:30",
-        home: regWinners[0],
-        away: regWinners[1],
+        cupPath: "rpl_playoff",
+        cupStage: "rpl_playoff_qf",
+        tieId: `qf_${idx + 1}`,
+        leg: 1,
+        round: 211,
+        label: `${tie.name} (1-й матч)`,
+        date: qfLeg1Date,
+        time: idx === 0 ? "18:00" : "20:30",
+        home: tie.b,
+        away: tie.a,
         status: "scheduled",
         hg: null,
         ag: null,
         pos: 0
       };
+      const qfLeg2Date = pickNonRplGameDate(ko(277), S());
       const f2 = {
         id: uid(),
         season: S(),
         comp: "cup",
-        cupPath: "regions_playoff",
-        cupStage: "regions_qf",
-        round: 311,
-        label: "\u041F\u0443\u0442\u044C \u0440\u0435\u0433\u0438\u043E\u043D\u043E\u0432 \xB7 1/4 \u0444\u0438\u043D\u0430\u043B\u0430 (\u043D\u0430 \u0432\u044B\u043B\u0435\u0442)",
-        date: ko(270),
-        time: "20:00",
-        home: regWinners[2],
-        away: regWinners[3],
+        cupPath: "rpl_playoff",
+        cupStage: "rpl_playoff_qf",
+        tieId: `qf_${idx + 1}`,
+        leg: 2,
+        round: 212,
+        label: `${tie.name} (Ответный матч)`,
+        date: qfLeg2Date,
+        time: idx === 0 ? "18:00" : "20:30",
+        home: tie.a,
+        away: tie.b,
         status: "scheduled",
         hg: null,
         ag: null,
@@ -26139,58 +26181,77 @@ function advanceCup() {
       assignReferee(f1);
       assignReferee(f2);
       db.fixtures.push(f1, f2);
-    }
+    });
     ensureDualTimes(S(), false);
     save();
   }
-  const existingSF = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "rpl_playoff_sf");
-  const qfDone = existingQF.length >= 4 && existingQF.every((f) => f.status === "done");
-  const regQF = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "regions_qf");
-  const regQFDone = regQF.length >= 2 && regQF.every((f) => f.status === "done");
-  if (qfDone && regQFDone && !existingSF.length) {
-    const qf1_1 = existingQF.find((f) => f.tieId === "qf_1" && f.leg === 1);
-    const qf1_2 = existingQF.find((f) => f.tieId === "qf_1" && f.leg === 2);
-    const qf2_1 = existingQF.find((f) => f.tieId === "qf_2" && f.leg === 1);
-    const qf2_2 = existingQF.find((f) => f.tieId === "qf_2" && f.leg === 2);
-    const w1 = qf1_1 && qf1_2 ? qf1_1.ag + qf1_2.hg > qf1_1.hg + qf1_2.ag ? qf1_2.home : qf1_1.home : null;
-    const w2 = qf2_1 && qf2_2 ? qf2_1.ag + qf2_2.hg > qf2_1.hg + qf2_2.ag ? qf2_2.home : qf2_1.home : null;
-    const regSfTeams = regQF.map(winnerOf).filter(Boolean);
-    if (w1 && w2) {
-      const sfLeg1Date = pickNonRplGameDate(ko(291), S());
+
+  const existingRegQF = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "regions_qf");
+  if (r16Done && regR16Done && !existingRegR16P2.length && !existingRegQF.length) {
+    const regR16Winners = regR16.map(winnerOf).filter(Boolean) as string[];
+    const droppedFromRpl = shuffleCup(rplR16Losers);
+    if (regR16Winners.length >= 4 && droppedFromRpl.length >= 4) {
+      regR16Winners.slice(0, 4).forEach((regWinId, idx) => {
+        const rplDropId = droppedFromRpl[idx];
+        const fx = {
+          id: uid(),
+          season: S(),
+          comp: "cup",
+          cupPath: "regions_playoff",
+          cupStage: "regions_r16_p2",
+          round: 305,
+          label: "Путь регионов · 1/8 финала (Этап 2 · с выбывшими из 1/8 РПЛ)",
+          date: pickNonRplGameDate(ko(252), S()),
+          time: idx % 2 === 0 ? "17:30" : "20:00",
+          home: regWinId,
+          away: rplDropId,
+          status: "scheduled",
+          hg: null,
+          ag: null,
+          pos: 0
+        };
+        assignReferee(fx);
+        db.fixtures.push(fx);
+      });
+      ensureDualTimes(S(), false);
+      save();
+    }
+  }
+
+  const regR16P2Fx = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "regions_r16_p2");
+  const regR16P2Done = regR16P2Fx.length >= 4 && regR16P2Fx.every((f) => f.status === "done");
+  if (regR16P2Done && !existingRegQF.length) {
+    const regP2Winners = regR16P2Fx.map(winnerOf).filter(Boolean) as string[];
+    if (regP2Winners.length >= 4) {
       const f1 = {
         id: uid(),
         season: S(),
         comp: "cup",
-        cupPath: "rpl_playoff",
-        cupStage: "rpl_playoff_sf",
-        tieId: "sf_1",
-        leg: 1,
-        round: 221,
-        label: "\u0424\u0438\u043D\u0430\u043B \u041F\u0443\u0442\u0438 \u0420\u041F\u041B (1-\u0439 \u043C\u0430\u0442\u0447)",
-        date: sfLeg1Date,
-        time: "19:30",
-        home: w2,
-        away: w1,
+        cupPath: "regions_playoff",
+        cupStage: "regions_qf",
+        round: 311,
+        label: "Путь регионов · 1/4 финала (на вылет)",
+        date: pickNonRplGameDate(ko(270), S()),
+        time: "17:30",
+        home: regP2Winners[0],
+        away: regP2Winners[1],
         status: "scheduled",
         hg: null,
         ag: null,
         pos: 0
       };
-      const sfLeg2Date = pickNonRplGameDate(ko(305), S());
       const f2 = {
         id: uid(),
         season: S(),
         comp: "cup",
-        cupPath: "rpl_playoff",
-        cupStage: "rpl_playoff_sf",
-        tieId: "sf_1",
-        leg: 2,
-        round: 222,
-        label: "\u0424\u0438\u043D\u0430\u043B \u041F\u0443\u0442\u0438 \u0420\u041F\u041B (\u041E\u0442\u0432\u0435\u0442\u043D\u044B\u0439 \u043C\u0430\u0442\u0447)",
-        date: sfLeg2Date,
-        time: "19:30",
-        home: w1,
-        away: w2,
+        cupPath: "regions_playoff",
+        cupStage: "regions_qf",
+        round: 311,
+        label: "Путь регионов · 1/4 финала (на вылет)",
+        date: pickNonRplGameDate(ko(270), S()),
+        time: "20:00",
+        home: regP2Winners[2],
+        away: regP2Winners[3],
         status: "scheduled",
         hg: null,
         ag: null,
@@ -26199,8 +26260,114 @@ function advanceCup() {
       assignReferee(f1);
       assignReferee(f2);
       db.fixtures.push(f1, f2);
+      ensureDualTimes(S(), false);
+      save();
     }
-    if (regSfTeams.length >= 2) {
+  }
+
+  const existingSF = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "rpl_playoff_sf");
+  const refreshedQF = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "rpl_playoff_qf");
+  const qfDone = refreshedQF.length >= 4 && refreshedQF.every((f) => f.status === "done");
+  const qfOutcomes = qfDone
+    ? [1, 2].map((i) => {
+        const leg1 = refreshedQF.find((f) => f.tieId === `qf_${i}` && Number(f.leg) === 1);
+        const leg2 = refreshedQF.find((f) => f.tieId === `qf_${i}` && Number(f.leg) === 2);
+        return resolveTwoLegCupTie(leg1, leg2);
+      })
+    : [];
+  const qfWinners = qfOutcomes.map((o) => o.winnerId).filter(Boolean) as string[];
+  const qfLosers = qfOutcomes.map((o) => o.loserId).filter(Boolean) as string[];
+
+  if (qfDone && !existingSF.length && qfWinners.length >= 2) {
+    const w1 = qfWinners[0];
+    const w2 = qfWinners[1];
+    const sfLeg1Date = pickNonRplGameDate(ko(291), S());
+    const f1 = {
+      id: uid(),
+      season: S(),
+      comp: "cup",
+      cupPath: "rpl_playoff",
+      cupStage: "rpl_playoff_sf",
+      tieId: "sf_1",
+      leg: 1,
+      round: 221,
+      label: "Финал Пути РПЛ (1-й матч)",
+      date: sfLeg1Date,
+      time: "19:30",
+      home: w2,
+      away: w1,
+      status: "scheduled",
+      hg: null,
+      ag: null,
+      pos: 0
+    };
+    const sfLeg2Date = pickNonRplGameDate(ko(305), S());
+    const f2 = {
+      id: uid(),
+      season: S(),
+      comp: "cup",
+      cupPath: "rpl_playoff",
+      cupStage: "rpl_playoff_sf",
+      tieId: "sf_1",
+      leg: 2,
+      round: 222,
+      label: "Финал Пути РПЛ (Ответный матч)",
+      date: sfLeg2Date,
+      time: "19:30",
+      home: w1,
+      away: w2,
+      status: "scheduled",
+      hg: null,
+      ag: null,
+      pos: 0
+    };
+    assignReferee(f1);
+    assignReferee(f2);
+    db.fixtures.push(f1, f2);
+    ensureDualTimes(S(), false);
+    save();
+  }
+
+  const regQF = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "regions_qf");
+  const regQFDone = regQF.length >= 2 && regQF.every((f) => f.status === "done");
+  const existingRegSF = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "regions_sf");
+  const existingRegFin = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "regions_final");
+
+  if (qfDone && regQFDone && !existingRegSF.length && !existingRegFin.length) {
+    const regQfWinners = regQF.map(winnerOf).filter(Boolean) as string[];
+    const rplQfDropped = shuffleCup(qfLosers);
+    if (regQfWinners.length >= 2 && rplQfDropped.length >= 2) {
+      regQfWinners.slice(0, 2).forEach((rwId, idx) => {
+        const fx = {
+          id: uid(),
+          season: S(),
+          comp: "cup",
+          cupPath: "regions_playoff",
+          cupStage: "regions_sf",
+          round: 316,
+          label: "Путь регионов · 1/2 финала (на вылет · с выбывшими из 1/4 РПЛ)",
+          date: pickNonRplGameDate(ko(292), S()),
+          time: idx === 0 ? "17:30" : "20:00",
+          home: rwId,
+          away: rplQfDropped[idx],
+          status: "scheduled",
+          hg: null,
+          ag: null,
+          pos: 0
+        };
+        assignReferee(fx);
+        db.fixtures.push(fx);
+      });
+      ensureDualTimes(S(), false);
+      save();
+    }
+  }
+
+  const regSFFx = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "regions_sf");
+  const regSFDone = regSFFx.length >= 2 && regSFFx.every((f) => f.status === "done");
+  if (regSFDone && !existingRegFin.length) {
+    const regFinTeams = regSFFx.map(winnerOf).filter(Boolean) as string[];
+    if (regFinTeams.length >= 2) {
       const fReg = {
         id: uid(),
         season: S(),
@@ -26208,11 +26375,11 @@ function advanceCup() {
         cupPath: "regions_playoff",
         cupStage: "regions_final",
         round: 321,
-        label: "\u0424\u0438\u043D\u0430\u043B \u041F\u0443\u0442\u0438 \u0440\u0435\u0433\u0438\u043E\u043D\u043E\u0432 (\u043D\u0430 \u0432\u044B\u043B\u0435\u0442)",
-        date: ko(298),
+        label: "Финал Пути регионов (на вылет)",
+        date: pickNonRplGameDate(ko(308), S()),
         time: "19:00",
-        home: regSfTeams[0],
-        away: regSfTeams[1],
+        home: regFinTeams[0],
+        away: regFinTeams[1],
         status: "scheduled",
         hg: null,
         ag: null,
@@ -26220,19 +26387,21 @@ function advanceCup() {
       };
       assignReferee(fReg);
       db.fixtures.push(fReg);
+      ensureDualTimes(S(), false);
+      save();
     }
-    ensureDualTimes(S(), false);
-    save();
   }
-  const sfDone = existingSF.length >= 2 && existingSF.every((f) => f.status === "done");
+
+  const refreshedSF = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "rpl_playoff_sf");
+  const sfDone = refreshedSF.length >= 2 && refreshedSF.every((f) => f.status === "done");
   const regFin = seasonFx().filter((f) => f.comp === "cup" && f.cupStage === "regions_final");
   const regFinDone = regFin.length >= 1 && regFin.every((f) => f.status === "done");
   const existingSuperFinal = seasonFx().find((f) => f.comp === "cup" && (f.cupStage === "superfinal" || f.cupPath === "superfinal"));
   if (sfDone && regFinDone && !existingSuperFinal) {
     if (db.cupState2026) db.cupState2026.stage = "final";
-    const sf1 = existingSF.find((f) => f.leg === 1);
-    const sf2 = existingSF.find((f) => f.leg === 2);
-    const wRpl = sf1 && sf2 ? sf1.ag + sf2.hg > sf1.hg + sf2.ag ? sf2.home : sf1.home : null;
+    const sf1 = refreshedSF.find((f) => Number(f.leg) === 1);
+    const sf2 = refreshedSF.find((f) => Number(f.leg) === 2);
+    const wRpl = resolveTwoLegCupTie(sf1, sf2).winnerId;
     const wReg = winnerOf(regFin[0]);
     if (wRpl && wReg) {
       const superfinal = {
@@ -28017,7 +28186,11 @@ var pubFx = (f, compact = false) => {
     base.cupInfo = f.comp === "cup" ? {
       path: f.cupPath === "regions_qual" || f.cupPath === "regions_playoff" ? "regions" : f.cupPath === "superfinal" || f.cupStage === "superfinal" ? "final" : f.cupPath || "rpl",
       group: f.groupId || (typeof f.stage === "string" && /^\u0413\u0440\u0443\u043F\u043F\u0430\s+([A-D])$/i.test(f.stage) ? f.stage.match(/^\u0413\u0440\u0443\u043F\u043F\u0430\s+([A-D])$/i)![1].toUpperCase() : null),
-      stage: f.cupStage === "superfinal" || f.cupPath === "superfinal" ? "super_final" : f.cupStage === "rpl_playoff_r16" || f.cupStage === "regions_r16" ? "r16" : f.cupStage === "rpl_playoff_qf" || f.cupStage === "regions_qf" ? "qf" : f.cupStage === "rpl_playoff_sf" || f.cupStage === "regions_final" ? "sf" : f.cupStage || null
+      stage: f.cupStage === "superfinal" || f.cupPath === "superfinal" ? "super_final"
+        : f.cupStage === "rpl_playoff_r16" || f.cupStage === "regions_r16" || f.cupStage === "regions_r16_p2" ? "r16"
+        : f.cupStage === "rpl_playoff_qf" || f.cupStage === "regions_qf" ? "qf"
+        : f.cupStage === "rpl_playoff_sf" || f.cupStage === "regions_sf" || f.cupStage === "regions_final" ? "sf"
+        : f.cupStage || null
     } : null;
     base.weatherDetails = f.weatherDetails || null;
     base.commentator = pubCommentatorBooth(
@@ -29100,7 +29273,7 @@ function buildDrawTournamentBrief(tournament = "cup_rpl") {
     }).join("; ");
     return {
       title: "FONBET Кубок России — Путь РПЛ (групповой этап)",
-      format: "16 клубов РПЛ разделены на 4 корзины, формируют 4 группы (A, B, C, D) по 4 команды. 6 туров дома и в гостях. 1-2 места выходят в 1/8 финала Пути РПЛ (верхняя сетка), 3-е место падает в Путь регионов, 4-е вылетает.",
+      format: "16 клубов РПЛ разделены на 4 корзины, формируют 4 группы (A, B, C, D) по 4 команды. 6 туров дома и в гостях. 1-2 места выходят в 1/8 финала Пути РПЛ (случайная жеребьёвка между первыми и вторыми местами разных групп — любая с любой), проигравшие в плей-офф РПЛ переходят в Путь регионов; 3-е место падает в 1/8 Пути регионов, 4-е вылетает.",
       participantsText: [fmtPot(1, pots.pot1), fmtPot(2, pots.pot2), fmtPot(3, pots.pot3), fmtPot(4, pots.pot4)].join("\n")
     };
   }

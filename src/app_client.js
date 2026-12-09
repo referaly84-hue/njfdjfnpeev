@@ -4020,6 +4020,7 @@ function renderCupBracketHtml(cupData) {
       ? `<span style="display:inline-flex;gap:8px"><a href="#/match/${sorted[0].id}">М1</a><a href="#/match/${sorted[1].id}">М2</a></span>`
       : (sorted[0] ? `<a href="#/match/${sorted[0].id}">Матч →</a>` : '');
 
+    const loserId = winnerId ? (winnerId === t1Id ? t2Id : t1Id) : null;
     return {
       title: stageTitle,
       statusLabel,
@@ -4033,6 +4034,7 @@ function renderCupBracketHtml(cupData) {
       score1: hasAnyScore ? String(agg1) : '—',
       score2: hasAnyScore ? String(agg2) : '—',
       winnerId,
+      loserId,
       footInfo,
       linksHtml: links
     };
@@ -4129,12 +4131,18 @@ function renderCupBracketHtml(cupData) {
   const qfFx = fx.filter(f => f.cupStage === 'rpl_playoff_qf');
   const sfFx = fx.filter(f => f.cupStage === 'rpl_playoff_sf');
 
-  const r16Nodes = [
-    resolveTwoLegTie(pickTieFixtures(r16Fx, 'r16_1', 0, 1), groupRowSlot('A', 0), groupRowSlot('B', 1), '1/8 · Пара 1'),
-    resolveTwoLegTie(pickTieFixtures(r16Fx, 'r16_2', 1, 2), groupRowSlot('B', 0), groupRowSlot('A', 1), '1/8 · Пара 2'),
-    resolveTwoLegTie(pickTieFixtures(r16Fx, 'r16_3', 2, 3), groupRowSlot('C', 0), groupRowSlot('D', 1), '1/8 · Пара 3'),
-    resolveTwoLegTie(pickTieFixtures(r16Fx, 'r16_4', 3, 4), groupRowSlot('D', 0), groupRowSlot('C', 1), '1/8 · Пара 4')
-  ];
+  const r16Pairings = Array.isArray(st.playoffRpl?.r16Pairings) ? st.playoffRpl.r16Pairings : [];
+  const r16Nodes = ['A', 'B', 'C', 'D'].map((wg, idx) => {
+    const p = r16Pairings[idx];
+    const slotA = groupRowSlot(p?.winGroup || wg, 0);
+    const slotB = p?.runnerGroup
+      ? groupRowSlot(p.runnerGroup, 1)
+      : { team: null, seed: '2*', placeholder: `2-е место (не гр. ${wg}, жребий)` };
+    const tieTitle = p?.runnerGroup
+      ? `1/8 · Пара ${idx + 1} (1${p.winGroup}—2${p.runnerGroup})`
+      : `1/8 · Пара ${idx + 1}`;
+    return resolveTwoLegTie(pickTieFixtures(r16Fx, `r16_${idx + 1}`, idx, idx + 1), slotA, slotB, tieTitle);
+  });
 
   const slotFromWinner = (winnerId, fallbackText) => {
     const team = winnerId ? getTeam(winnerId) : null;
@@ -4170,12 +4178,14 @@ function renderCupBracketHtml(cupData) {
     .map(singleMatchWinner)
     .filter(Boolean);
 
-  const regR16Fx = fx.filter(f => f.cupStage === 'regions_r16')
-    .sort((a, b) => (Number(a.pos) || 0) - (Number(b.pos) || 0) || String(a.date || '').localeCompare(String(b.date || '')) || String(a.id || '').localeCompare(String(b.id || '')));
-  const regQfFx = fx.filter(f => f.cupStage === 'regions_qf')
-    .sort((a, b) => (Number(a.pos) || 0) - (Number(b.pos) || 0) || String(a.date || '').localeCompare(String(b.date || '')) || String(a.id || '').localeCompare(String(b.id || '')));
-  const regFinalFx = fx.filter(f => f.cupStage === 'regions_final')
-    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+  const sortRegFx = (list) => [...list].sort((a, b) => (Number(a.pos) || 0) - (Number(b.pos) || 0) || String(a.date || '').localeCompare(String(b.date || '')) || String(a.id || '').localeCompare(String(b.id || '')));
+  const regR16Fx = sortRegFx(fx.filter(f => f.cupStage === 'regions_r16'));
+  const regR16P2Fx = sortRegFx(fx.filter(f => f.cupStage === 'regions_r16_p2'));
+  const regQfFx = sortRegFx(fx.filter(f => f.cupStage === 'regions_qf'));
+  const regSfFx = sortRegFx(fx.filter(f => f.cupStage === 'regions_sf'));
+  const regFinalFx = sortRegFx(fx.filter(f => f.cupStage === 'regions_final'));
+
+  const isLegacyRegionsTree = regFinalFx.length > 0 && regR16P2Fx.length === 0 && regSfFx.length === 0;
 
   const regThirdSeeds = ['A', 'B', 'C', 'D'].map(gid => groupRowSlot(gid, 2));
   const regR16Nodes = [0, 1, 2, 3].map(idx => {
@@ -4186,30 +4196,74 @@ function renderCupBracketHtml(cupData) {
       regR16Fx[idx] || null,
       r6WinSlot,
       regThirdSeeds[idx],
-      `1/8 Регионов · ${idx + 1}`,
-      { fallbackNote: 'Победитель Р6 против 3-го места гр. ' + ['A', 'B', 'C', 'D'][idx] }
+      isLegacyRegionsTree ? `1/8 Регионов · ${idx + 1}` : `1/8 · Этап 1 (${idx + 1})`,
+      { fallbackNote: 'Победитель Р6 против 3-го места гр. РПЛ' }
     );
   });
 
+  const matchByTeamOrIdx = (list, teamId, usedSet, fallbackIdx) => {
+    if (teamId) {
+      const hit = list.find(f => !usedSet.has(f.id) && (f.home === teamId || f.away === teamId));
+      if (hit) {
+        usedSet.add(hit.id);
+        return hit;
+      }
+    }
+    const fb = list[fallbackIdx];
+    if (fb && !usedSet.has(fb.id)) {
+      usedSet.add(fb.id);
+      return fb;
+    }
+    return list.find(f => !usedSet.has(f.id)) || null;
+  };
+
+  const usedRegP2 = new Set();
+  const regR16P2Nodes = [0, 1, 2, 3].map(idx => {
+    const wId = regR16Nodes[idx].winnerId;
+    const fxMatch = matchByTeamOrIdx(regR16P2Fx, wId, usedRegP2, idx);
+    return resolveSingleMatch(
+      fxMatch,
+      slotFromWinner(wId, `Победитель 1/8 Рег (${idx + 1})`),
+      { team: null, seed: 'РПЛ', placeholder: 'Проигравший 1/8 РПЛ (жребий)' },
+      `1/8 · Этап 2 (${idx + 1})`,
+      { fallbackNote: 'Победитель 1/8 Рег vs проигравший 1/8 РПЛ' }
+    );
+  });
+
+  const regBaseQuarterSource = isLegacyRegionsTree ? regR16Nodes : regR16P2Nodes;
   const regQfNodes = [
     resolveSingleMatch(
       regQfFx[0] || null,
-      slotFromWinner(regR16Nodes[0].winnerId, 'Победитель 1/8 (1)'),
-      slotFromWinner(regR16Nodes[1].winnerId, 'Победитель 1/8 (2)'),
+      slotFromWinner(regBaseQuarterSource[0].winnerId, isLegacyRegionsTree ? 'Победитель 1/8 (1)' : 'Победитель Этапа 2 (1)'),
+      slotFromWinner(regBaseQuarterSource[1].winnerId, isLegacyRegionsTree ? 'Победитель 1/8 (2)' : 'Победитель Этапа 2 (2)'),
       '1/4 Регионов · 1'
     ),
     resolveSingleMatch(
       regQfFx[1] || null,
-      slotFromWinner(regR16Nodes[2].winnerId, 'Победитель 1/8 (3)'),
-      slotFromWinner(regR16Nodes[3].winnerId, 'Победитель 1/8 (4)'),
+      slotFromWinner(regBaseQuarterSource[2].winnerId, isLegacyRegionsTree ? 'Победитель 1/8 (3)' : 'Победитель Этапа 2 (3)'),
+      slotFromWinner(regBaseQuarterSource[3].winnerId, isLegacyRegionsTree ? 'Победитель 1/8 (4)' : 'Победитель Этапа 2 (4)'),
       '1/4 Регионов · 2'
     )
   ];
 
+  const usedRegSf = new Set();
+  const regSfNodes = [0, 1].map(idx => {
+    const wId = regQfNodes[idx].winnerId;
+    const fxMatch = matchByTeamOrIdx(regSfFx, wId, usedRegSf, idx);
+    return resolveSingleMatch(
+      fxMatch,
+      slotFromWinner(wId, `Победитель 1/4 (${idx + 1})`),
+      { team: null, seed: 'РПЛ', placeholder: 'Проигравший 1/4 РПЛ (жребий)' },
+      `1/2 Регионов · ${idx + 1}`,
+      { fallbackNote: 'Победитель 1/4 Рег vs проигравший 1/4 РПЛ' }
+    );
+  });
+
+  const regFinalSource = isLegacyRegionsTree ? regQfNodes : regSfNodes;
   const regFinalNode = resolveSingleMatch(
     regFinalFx[0] || null,
-    slotFromWinner(regQfNodes[0].winnerId, 'Победитель 1/4 (1)'),
-    slotFromWinner(regQfNodes[1].winnerId, 'Победитель 1/4 (2)'),
+    slotFromWinner(regFinalSource[0].winnerId, isLegacyRegionsTree ? 'Победитель 1/4 (1)' : 'Победитель 1/2 (1)'),
+    slotFromWinner(regFinalSource[1].winnerId, isLegacyRegionsTree ? 'Победитель 1/4 (2)' : 'Победитель 1/2 (2)'),
     'Финал Пути регионов'
   );
 
@@ -4255,6 +4309,51 @@ function renderCupBracketHtml(cupData) {
         <div class="cup-br-round">
           <div class="cup-br-single-col">
             <div class="cup-br-slot">${renderNode(finNode)}</div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  const renderRegionsDoubleElimTree = () => `
+    <div class="cup-br-path-block">
+      <div class="cup-br-path-title">
+        <span>🌍 Путь регионов</span>
+        <span class="cup-br-path-sub">Плей-офф на вылет (1 матч) · с выбывшими из 1/8 и 1/4 Пути РПЛ</span>
+      </div>
+      <div class="cup-br-cols-head">
+        ${['1/8 · Этап 1', '1/8 · Этап 2 (с РПЛ)', '1/4 финала', '1/2 финала (с РПЛ)', 'Финал Пути регионов'].map(lbl => `<div class="cup-br-col-label">${e(lbl)}</div>`).join('')}
+      </div>
+      <div class="cup-br-tree">
+        <div class="cup-br-round">
+          <div class="cup-br-pass-col">
+            ${regR16Nodes.map(n => `<div class="cup-br-slot">${renderNode(n)}</div>`).join('')}
+          </div>
+        </div>
+        <div class="cup-br-round">
+          <div class="cup-br-pair">
+            <div class="cup-br-slot">${renderNode(regR16P2Nodes[0])}</div>
+            <div class="cup-br-slot">${renderNode(regR16P2Nodes[1])}</div>
+          </div>
+          <div class="cup-br-pair">
+            <div class="cup-br-slot">${renderNode(regR16P2Nodes[2])}</div>
+            <div class="cup-br-slot">${renderNode(regR16P2Nodes[3])}</div>
+          </div>
+        </div>
+        <div class="cup-br-round">
+          <div class="cup-br-pass-col">
+            <div class="cup-br-slot">${renderNode(regQfNodes[0])}</div>
+            <div class="cup-br-slot">${renderNode(regQfNodes[1])}</div>
+          </div>
+        </div>
+        <div class="cup-br-round">
+          <div class="cup-br-pair">
+            <div class="cup-br-slot">${renderNode(regSfNodes[0])}</div>
+            <div class="cup-br-slot">${renderNode(regSfNodes[1])}</div>
+          </div>
+        </div>
+        <div class="cup-br-round">
+          <div class="cup-br-single-col">
+            <div class="cup-br-slot">${renderNode(regFinalNode)}</div>
           </div>
         </div>
       </div>
@@ -4316,8 +4415,10 @@ function renderCupBracketHtml(cupData) {
     <div class="cup-br-scroll">
       <div class="cup-br-board">
         <div class="cup-br-paths">
-          ${showRpl ? renderTreeColumns(r16Nodes, qfNodes, rplFinalNode, '🏆 Путь РПЛ', 'Двухматчевые противостояния (1-й + ответный)', ['1/8 финала', '1/4 финала', 'Финал Пути РПЛ']) : ''}
-          ${showReg ? renderTreeColumns(regR16Nodes, regQfNodes, regFinalNode, '🌍 Путь регионов', 'Плей-офф на вылет (1 матч)', ['1/8 финала', '1/4 финала', 'Финал Пути регионов']) : ''}
+          ${showRpl ? renderTreeColumns(r16Nodes, qfNodes, rplFinalNode, '🏆 Путь РПЛ', 'Двухматчевые противостояния · случайная жеребьёвка 1/8', ['1/8 финала (жребий)', '1/4 финала', 'Финал Пути РПЛ']) : ''}
+          ${showReg ? (isLegacyRegionsTree
+            ? renderTreeColumns(regR16Nodes, regQfNodes, regFinalNode, '🌍 Путь регионов', 'Плей-офф на вылет (1 матч)', ['1/8 финала', '1/4 финала', 'Финал Пути регионов'])
+            : renderRegionsDoubleElimTree()) : ''}
         </div>
         <div class="cup-br-convergence">
           <div class="cup-br-fork ${CUP_BRACKET_SCOPE === 'all' ? 'dual' : 'single'}"></div>
