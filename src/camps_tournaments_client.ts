@@ -194,6 +194,49 @@ function ensureCampsStyles() {
     .cmp-seg button.on{background:#fff;color:var(--deep);box-shadow:0 1px 3px rgba(0,0,0,0.08)}
     .cmp-modal-bg{position:fixed;inset:0;background:rgba(13,47,33,0.56);z-index:80;display:flex;align-items:center;justify-content:center;padding:14px}
     .cmp-modal{background:#fff;border-radius:12px;border:1px solid var(--line);max-width:860px;width:100%;max-height:90vh;overflow:auto;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,0.25)}
+    .cmp-fmt-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:8px;margin-top:6px}
+    .cmp-fmt-card{
+      text-align:left;
+      padding:10px 12px;
+      border-radius:9px;
+      border:1px solid var(--line);
+      background:#fff;
+      cursor:pointer;
+      transition:border-color .15s,background .15s;
+      display:flex;
+      flex-direction:column;
+      gap:4px;
+    }
+    .cmp-fmt-card:hover{border-color:var(--green);background:#f7fbf8}
+    .cmp-fmt-card.on{border-color:var(--deep);border-width:2px;background:#eef7f1}
+    .cmp-subcfg{
+      margin-top:10px;
+      padding:12px 14px;
+      background:#f8fbf9;
+      border:1px solid var(--line);
+      border-radius:9px;
+      display:grid;
+      grid-template-columns:repeat(auto-fill,minmax(190px,1fr));
+      gap:10px;
+      align-items:end;
+    }
+    .cmp-group-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin-bottom:14px}
+    .cmp-bracket-stages{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:14px}
+    .cmp-bracket-col{background:#f8fbf9;border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px}
+    .cmp-bracket-card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:9px 11px;text-decoration:none;color:inherit;display:block}
+    .cmp-bracket-card:hover{border-color:var(--green)}
+    .cmp-podium{
+      background:linear-gradient(135deg,#0d2f21,#1b5c3f);
+      color:#fff;
+      border-radius:10px;
+      padding:14px 18px;
+      display:flex;
+      flex-wrap:wrap;
+      gap:14px;
+      align-items:center;
+      justify-content:space-between;
+      margin-bottom:14px;
+    }
   `;
 }
 
@@ -210,6 +253,87 @@ const CAMP_STATUS_LABELS: Record<string, { text: string; color: string }> = {
   completed: { text: "Завершён", color: "#475569" },
   cancelled: { text: "Отменён", color: "#b91c1c" },
 };
+
+const TOURNAMENT_FORMAT_LIST = [
+  {
+    id: "round_robin_1",
+    title: "Круговой турнир (1 круг)",
+    shortTitle: "1 круг",
+    minTeams: 2,
+    desc: "Каждый с каждым 1 раз. Победитель определяется по набранным очкам.",
+  },
+  {
+    id: "round_robin_2",
+    title: "Круговой турнир (2 круга)",
+    shortTitle: "2 круга",
+    minTeams: 2,
+    desc: "Мини-чемпионат в 2 круга со сменой хозяев поля.",
+  },
+  {
+    id: "league_final",
+    title: "Гладкий этап + Финал",
+    shortTitle: "Лига + Финал",
+    minTeams: 3,
+    desc: "Общий круг, затем 1-е и 2-е место играют Финал (и опц. за 3-е место).",
+  },
+  {
+    id: "groups_playoff",
+    title: "Группы + Плей-офф",
+    shortTitle: "Группы + ПО",
+    minTeams: 4,
+    desc: "2–4 группы по круговой системе и выход лучших в сетку плей-офф.",
+  },
+  {
+    id: "knockout",
+    title: "Плей-офф на выбывание",
+    shortTitle: "На вылет",
+    minTeams: 2,
+    desc: "Кубковая сетка на вылет из 1 или 2 матчей на каждой стадии до финала.",
+  },
+  {
+    id: "swiss",
+    title: "Швейцарская система",
+    shortTitle: "Швейцарка",
+    minTeams: 4,
+    desc: "Пары подбираются в каждом туре по текущим очкам без повторов.",
+  },
+];
+
+const TIE_BREAKER_LABELS: Record<string, string> = {
+  none: "Обычная ничья в группе (3/1/0), в ПО — пенальти",
+  penalties_bonus: "Ничья → пенальти (победа 2 очка, пораж. 1)",
+  extra_then_penalties: "Доп. время (2×15) + пенальти",
+  penalties: "Сразу серия пенальти при ничьей",
+};
+
+const DURATION_LABELS: Record<string, string> = {
+  "2x45": "2×45 мин (стандарт)",
+  "2x40": "2×40 мин",
+  "2x35": "2×35 мин (сборы)",
+  "2x30": "2×30 мин (экспресс)",
+  "3x30": "3×30 мин (контрольный)",
+};
+
+function describeTournamentFormat(trn: any): string {
+  const fmtId = String(trn?.formatType || "round_robin_1");
+  const cfg = trn?.formatConfig || {};
+  const base = TOURNAMENT_FORMAT_LIST.find((f) => f.id === fmtId)?.title || trn?.formatTitle || "Круговой турнир";
+  const parts: string[] = [base];
+  if (fmtId === "groups_playoff") {
+    parts.push(`${cfg.groupCount || 2} гр.${cfg.groupLegs === 2 ? " (2 кр.)" : ""}, выход по ${cfg.advancePerGroup || 2}`);
+  } else if (fmtId === "knockout") {
+    parts.push(cfg.playoffLegs === 2 ? "по 2 матча" : "1 матч");
+  } else if (fmtId === "swiss") {
+    parts.push(`${cfg.swissRounds || 4} туров${cfg.swissPlayoffTop ? ` + Топ-${cfg.swissPlayoffTop}` : ""}`);
+  }
+  if (cfg.matchDuration && cfg.matchDuration !== "2x45") {
+    parts.push(DURATION_LABELS[cfg.matchDuration] || cfg.matchDuration);
+  }
+  if (cfg.tieBreaker && cfg.tieBreaker !== "none") {
+    parts.push(cfg.tieBreaker === "penalties_bonus" ? "пенальти 2/1" : cfg.tieBreaker === "extra_then_penalties" ? "ОТ + пен." : "сразу пен.");
+  }
+  return parts.join(" · ");
+}
 
 async function renderClubCampsTab(
   cb: HTMLElement,
@@ -331,6 +455,9 @@ async function renderClubCampsTab(
                       <span style="font-weight:700;color:${stColor}">${stText}</span>
                     </div>
                     <div style="font:700 17px Onest,sans-serif;color:var(--deep)">${esc(trn.name)}</div>
+                    <div class="small" style="margin-top:3px;color:var(--green);font-weight:600">
+                      Формат: ${esc(describeTournamentFormat(trn))}
+                    </div>
                     <div class="muted small" style="margin-top:3px">
                       Арена: ${esc(trn.stadium)} · Дистанция от базы: ~${Number(trn.previewTravel?.distKm || 0).toLocaleString("ru-RU")} км (${trn.previewTravel?.nights || 3} ноч.)
                       ${trn.prizePool > 0 ? ` · Призовой фонд: <b>${fmtEur(trn.prizePool)}</b>` : ""}
@@ -355,7 +482,7 @@ async function renderClubCampsTab(
                       <button type="button" class="btn alt" data-trn-decline="${esc(trn.id)}">Отказаться</button>
                     ` : st === "accepted" ? `
                       <button type="button" class="btn alt sm" data-trn-accept="${esc(trn.id)}">Изменить логистику / состав</button>
-                      ${trn.status === "scheduled" ? `<a href="#/tournaments/${esc(trn.id)}" class="btn sm">Таблица и матчи</a>` : ""}
+                      ${(trn.status === "scheduled" || trn.status === "finished") ? `<a href="#/tournaments/${esc(trn.id)}" class="btn sm">Таблица и матчи</a>` : ""}
                     ` : ""}
                   </div>
                 </div>
@@ -1264,6 +1391,7 @@ async function renderAdminTournamentsTab(
   let compFilter = "all";
   let teamSearch = "";
   const selectedIds = new Set<string>();
+  let selectedFormat = "round_robin_1";
 
   ab.innerHTML = `
     <div class="cmp-wrap">
@@ -1281,7 +1409,7 @@ async function renderAdminTournamentsTab(
       <div class="panel">
         <h3 style="margin-bottom:6px">Создать зимний / летний турнир и отправить приглашения</h3>
         <p class="muted small" style="margin-top:0">
-          Выбранные клубы получат приглашение с местом и датами проведения: пользователь может как согласиться (оплатив дорогу), так и отказаться.
+          Выбирайте любой формат турнира, настраивайте регламент матчей и отправляйте приглашения выбранным клубам.
         </p>
 
         <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">
@@ -1300,13 +1428,29 @@ async function renderAdminTournamentsTab(
           <input id="tn_stadium" placeholder="Стадион / комплекс" value="Al Nahyan Stadium" style="flex:1;min-width:150px">
         </div>
 
-        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+        <div style="margin-top:12px">
+          <b style="font-size:13.5px">Формат турнира</b>
+          <div class="cmp-fmt-grid" id="tn_fmt_grid">
+            ${TOURNAMENT_FORMAT_LIST.map((f) => `
+              <button type="button" class="cmp-fmt-card ${f.id === selectedFormat ? "on" : ""}" data-fmt="${esc(f.id)}">
+                <div class="row sp" style="gap:6px">
+                  <b style="font-size:13.5px;color:var(--deep)">${esc(f.title)}</b>
+                  <span class="small muted">от ${f.minTeams} ком.</span>
+                </div>
+                <span class="small muted" style="line-height:1.35">${esc(f.desc)}</span>
+              </button>
+            `).join("")}
+          </div>
+          <div class="cmp-subcfg" id="tn_format_opts"></div>
+        </div>
+
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
           <div>
             <label class="small muted">Дата начала</label>
             <input id="tn_date" type="date" value="2027-01-22" style="width:155px">
           </div>
           <div>
-            <label class="small muted">Дата финала</label>
+            <label class="small muted">Дата финала (авто если пусто)</label>
             <input id="tn_end_date" type="date" value="2027-02-05" style="width:155px">
           </div>
           <div>
@@ -1319,13 +1463,13 @@ async function renderAdminTournamentsTab(
           </div>
           <div style="flex:1;min-width:200px">
             <label class="small muted">Описание / регламент</label>
-            <input id="tn_desc" placeholder="Например: 1 круг, все матчи в ОАЭ">
+            <input id="tn_desc" placeholder="Например: группы + плей-офф, все матчи в ОАЭ">
           </div>
         </div>
 
         <div style="margin-top:12px">
           <div class="row sp" style="gap:8px;flex-wrap:wrap;margin-bottom:6px">
-            <div class="small muted">Выберите команды для приглашения (<b id="tn_sel_cnt">0</b> выбрано, минимум 2):</div>
+            <div class="small muted">Выберите команды для приглашения (<b id="tn_sel_cnt">0</b> выбрано, <span id="tn_min_hint">минимум 2</span>):</div>
             <div class="row" style="gap:6px;flex-wrap:wrap">
               <select id="tn_comp_filter" style="font-size:12.5px;padding:4px 8px">
                 <option value="all">Все лиги</option>
@@ -1346,7 +1490,7 @@ async function renderAdminTournamentsTab(
               <input type="checkbox" id="tn_auto_ai" checked style="width:auto"> Авто-подтверждать ИИ-клубы без владельца
             </label>
             <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
-              <input type="checkbox" id="tn_gen_now" style="width:auto"> Сразу сформировать расписание (если ≥2 подтверждены)
+              <input type="checkbox" id="tn_gen_now" style="width:auto"> Сразу сформировать расписание (если достаточно подтверждений)
             </label>
           </div>
           <button class="btn" id="tn_create">Создать турнир и разослать приглашения</button>
@@ -1360,6 +1504,8 @@ async function renderAdminTournamentsTab(
           const accepted = invList.filter((x) => x.status === "accepted");
           const pending = invList.filter((x) => x.status === "pending");
           const declined = invList.filter((x) => x.status === "declined");
+          const fmtInfo = TOURNAMENT_FORMAT_LIST.find((f) => f.id === tr.formatType);
+          const minT = fmtInfo?.minTeams || 2;
           return `
           <div class="cmp-camp-card" style="margin-bottom:12px">
             <div class="row sp" style="flex-wrap:wrap;gap:10px;align-items:flex-start">
@@ -1371,9 +1517,14 @@ async function renderAdminTournamentsTab(
                   <span aria-hidden="true">·</span>
                   <span>${fmtDateRu(tr.startDate)} — ${fmtDateRu(tr.endDate || tr.startDate)}</span>
                   <span aria-hidden="true">·</span>
-                  <span>${tr.status === "scheduled" ? `Расписание готово (${tr.fixturesCount || 0} матчей)` : "Сбор ответов от клубов"}</span>
+                  <span style="font-weight:700;color:${tr.status === "finished" ? "#15803d" : "var(--deep)"}">
+                    ${tr.status === "finished" ? `Завершён${tr.championName ? ` · 🏆 ${esc(tr.championName)}` : ""}` : tr.status === "scheduled" ? `Идёт (${tr.doneCount || 0}/${tr.fixturesCount || 0} матчей)` : "Сбор ответов от клубов"}
+                  </span>
                 </div>
                 <b style="font-size:16px;color:var(--deep)">${esc(tr.name)}</b>
+                <div class="small" style="margin-top:3px;color:var(--green);font-weight:600">
+                  Формат: ${esc(describeTournamentFormat(tr))}
+                </div>
                 <div class="small" style="margin-top:6px;line-height:1.5">
                   <span style="color:#15803d;font-weight:700">✅ Приняли (${accepted.length}):</span>
                   ${accepted.map((x) => `${esc(x.teamName)}${x.travelPlan ? ` (выезд ${fmtEur(x.travelPlan.totalCost)})` : x.autoAccepted ? " (ИИ)" : ""}`).join(", ") || "пока нет"}
@@ -1384,8 +1535,9 @@ async function renderAdminTournamentsTab(
                 </div>
               </div>
               <div class="row" style="gap:6px;flex-wrap:wrap">
-                ${accepted.length >= 2 ? `<button type="button" class="btn sm" data-tngen="${esc(tr.id)}">${tr.status === "scheduled" ? "Пересобрать расписание" : "Сформировать расписание"}</button>` : ""}
-                ${tr.status === "scheduled" ? `<a href="#/tournaments/${esc(tr.id)}" class="btn alt sm">Открыть турнир</a>` : ""}
+                ${accepted.length >= minT ? `<button type="button" class="btn sm" data-tngen="${esc(tr.id)}">${tr.status === "scheduled" || tr.status === "finished" ? "Пересобрать расписание" : "Сформировать расписание"}</button>` : ""}
+                ${tr.status === "scheduled" ? `<button type="button" class="btn alt sm" data-tnadv="${esc(tr.id)}" title="Проверить завершённость раунда и создать следующий этап">Обновить этап</button>` : ""}
+                ${(tr.status === "scheduled" || tr.status === "finished") ? `<a href="#/tournaments/${esc(tr.id)}" class="btn alt sm">Открыть турнир</a>` : ""}
                 <button type="button" class="btn alt sm" style="color:#b91c1c" data-tndel="${esc(tr.id)}">Удалить</button>
               </div>
             </div>
@@ -1430,6 +1582,151 @@ async function renderAdminTournamentsTab(
       </div>
     </div>
   `;
+
+  const formatOptsHost = ab.querySelector("#tn_format_opts") as HTMLElement;
+  const cfgState = {
+    groupCount: 2,
+    groupLegs: 1,
+    advancePerGroup: 2,
+    playoffLegs: 1,
+    finalSingleLeg: true,
+    thirdPlaceMatch: true,
+    swissRounds: 4,
+    swissPlayoffTop: 4,
+    tieBreaker: "none",
+    matchDuration: "2x45",
+    varMode: "auto",
+  };
+
+  const renderFormatOpts = () => {
+    const fMeta = TOURNAMENT_FORMAT_LIST.find((f) => f.id === selectedFormat);
+    const minHint = ab.querySelector("#tn_min_hint");
+    if (minHint && fMeta) minHint.textContent = `минимум ${fMeta.minTeams}`;
+
+    const fields: string[] = [];
+    if (selectedFormat === "groups_playoff") {
+      fields.push(`
+        <div>
+          <label class="small muted">Количество групп</label>
+          <select id="cfg_groupCount">
+            <option value="2" ${cfgState.groupCount === 2 ? "selected" : ""}>2 группы (A, B)</option>
+            <option value="3" ${cfgState.groupCount === 3 ? "selected" : ""}>3 группы (A, B, C)</option>
+            <option value="4" ${cfgState.groupCount === 4 ? "selected" : ""}>4 группы (A, B, C, D)</option>
+          </select>
+        </div>
+        <div>
+          <label class="small muted">Кругов в группе</label>
+          <select id="cfg_groupLegs">
+            <option value="1" ${cfgState.groupLegs === 1 ? "selected" : ""}>1 круг</option>
+            <option value="2" ${cfgState.groupLegs === 2 ? "selected" : ""}>2 круга</option>
+          </select>
+        </div>
+        <div>
+          <label class="small muted">Выход в плей-офф</label>
+          <select id="cfg_advancePerGroup">
+            <option value="1" ${cfgState.advancePerGroup === 1 ? "selected" : ""}>По 1 лучшей из группы</option>
+            <option value="2" ${cfgState.advancePerGroup === 2 ? "selected" : ""}>По 2 лучшие из группы</option>
+          </select>
+        </div>
+      `);
+    }
+    if (selectedFormat === "knockout" || selectedFormat === "groups_playoff" || selectedFormat === "swiss") {
+      if (selectedFormat === "swiss") {
+        fields.push(`
+          <div>
+            <label class="small muted">Туров швейцарки</label>
+            <select id="cfg_swissRounds">
+              ${[3, 4, 5, 6, 7].map((n) => `<option value="${n}" ${cfgState.swissRounds === n ? "selected" : ""}>${n} туров</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label class="small muted">Плей-офф после швейцарки</label>
+            <select id="cfg_swissPlayoffTop">
+              <option value="0" ${cfgState.swissPlayoffTop === 0 ? "selected" : ""}>Без плей-офф (по таблице)</option>
+              <option value="4" ${cfgState.swissPlayoffTop === 4 ? "selected" : ""}>Топ-4 (1/2 и Финал)</option>
+              <option value="8" ${cfgState.swissPlayoffTop === 8 ? "selected" : ""}>Топ-8 (1/4, 1/2 и Финал)</option>
+            </select>
+          </div>
+        `);
+      }
+      if (selectedFormat !== "swiss" || cfgState.swissPlayoffTop > 0) {
+        fields.push(`
+          <div>
+            <label class="small muted">Раунды плей-офф</label>
+            <select id="cfg_playoffLegs">
+              <option value="1" ${cfgState.playoffLegs === 1 ? "selected" : ""}>1 матч на вылет</option>
+              <option value="2" ${cfgState.playoffLegs === 2 ? "selected" : ""}>2 матча (дома и в гостях)</option>
+            </select>
+          </div>
+        `);
+      }
+    }
+    if (selectedFormat !== "round_robin_1" && selectedFormat !== "round_robin_2") {
+      fields.push(`
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;padding-bottom:8px">
+          <input type="checkbox" id="cfg_thirdPlace" ${cfgState.thirdPlaceMatch ? "checked" : ""} style="width:auto"> Матч за 3-е место
+        </label>
+      `);
+    }
+    fields.push(`
+      <div>
+        <label class="small muted">Регламент ничьей</label>
+        <select id="cfg_tieBreaker">
+          <option value="none" ${cfgState.tieBreaker === "none" ? "selected" : ""}>Обычная ничья (3/1/0), в ПО — пенальти</option>
+          <option value="penalties_bonus" ${cfgState.tieBreaker === "penalties_bonus" ? "selected" : ""}>Пенальти при ничьей в группе (2/1 оч.)</option>
+          <option value="extra_then_penalties" ${cfgState.tieBreaker === "extra_then_penalties" ? "selected" : ""}>Доп. время (2×15) + пенальти</option>
+          <option value="penalties" ${cfgState.tieBreaker === "penalties" ? "selected" : ""}>Сразу серия пенальти</option>
+        </select>
+      </div>
+      <div>
+        <label class="small muted">Длительность матчей</label>
+        <select id="cfg_matchDuration">
+          <option value="2x45" ${cfgState.matchDuration === "2x45" ? "selected" : ""}>2×45 мин (стандарт)</option>
+          <option value="2x40" ${cfgState.matchDuration === "2x40" ? "selected" : ""}>2×40 мин</option>
+          <option value="2x35" ${cfgState.matchDuration === "2x35" ? "selected" : ""}>2×35 мин (сборы)</option>
+          <option value="2x30" ${cfgState.matchDuration === "2x30" ? "selected" : ""}>2×30 мин (экспресс)</option>
+          <option value="3x30" ${cfgState.matchDuration === "3x30" ? "selected" : ""}>3×30 мин (3 тайма)</option>
+        </select>
+      </div>
+      <div>
+        <label class="small muted">Система VAR</label>
+        <select id="cfg_varMode">
+          <option value="auto" ${cfgState.varMode === "auto" ? "selected" : ""}>Авто</option>
+          <option value="on" ${cfgState.varMode === "on" ? "selected" : ""}>VAR включён</option>
+          <option value="off" ${cfgState.varMode === "off" ? "selected" : ""}>Без VAR</option>
+        </select>
+      </div>
+    `);
+
+    formatOptsHost.innerHTML = fields.join("");
+    const bindSel = (id: string, key: keyof typeof cfgState, num = false, rerender = false) => {
+      const el = formatOptsHost.querySelector(id) as HTMLSelectElement | null;
+      if (el) el.onchange = () => {
+        (cfgState as any)[key] = num ? Number(el.value) : el.value;
+        if (rerender) renderFormatOpts();
+      };
+    };
+    bindSel("#cfg_groupCount", "groupCount", true);
+    bindSel("#cfg_groupLegs", "groupLegs", true);
+    bindSel("#cfg_advancePerGroup", "advancePerGroup", true);
+    bindSel("#cfg_playoffLegs", "playoffLegs", true);
+    bindSel("#cfg_swissRounds", "swissRounds", true);
+    bindSel("#cfg_swissPlayoffTop", "swissPlayoffTop", true, true);
+    bindSel("#cfg_tieBreaker", "tieBreaker");
+    bindSel("#cfg_matchDuration", "matchDuration");
+    bindSel("#cfg_varMode", "varMode");
+    const tpEl = formatOptsHost.querySelector("#cfg_thirdPlace") as HTMLInputElement | null;
+    if (tpEl) tpEl.onchange = () => { cfgState.thirdPlaceMatch = tpEl.checked; };
+  };
+  renderFormatOpts();
+
+  ab.querySelectorAll<HTMLButtonElement>("[data-fmt]").forEach((btn) => {
+    btn.onclick = () => {
+      selectedFormat = btn.dataset.fmt || "round_robin_1";
+      ab.querySelectorAll<HTMLButtonElement>("[data-fmt]").forEach((b) => b.classList.toggle("on", b === btn));
+      renderFormatOpts();
+    };
+  });
 
   const renderTeamGrid = () => {
     const grid = ab.querySelector("#tn_team_grid") as HTMLElement;
@@ -1505,6 +1802,8 @@ async function renderAdminTournamentsTab(
         helpers.api("/admin/tournament", {
           name: (ab.querySelector("#tn_name") as HTMLInputElement)?.value || "",
           pauseType: (ab.querySelector("#tn_pause") as HTMLSelectElement)?.value || "winter",
+          formatType: selectedFormat,
+          formatConfig: { ...cfgState },
           country: (ab.querySelector("#tn_country") as HTMLInputElement)?.value || "",
           city: (ab.querySelector("#tn_city") as HTMLInputElement)?.value || "",
           stadium: (ab.querySelector("#tn_stadium") as HTMLInputElement)?.value || "",
@@ -1533,6 +1832,17 @@ async function renderAdminTournamentsTab(
     };
   });
 
+  ab.querySelectorAll<HTMLButtonElement>("[data-tnadv]").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.tnadv || "";
+      const r = await helpers.act(
+        () => helpers.api(`/admin/tournament/${encodeURIComponent(id)}/advance`, {}),
+        "Состояние этапа обновлено"
+      );
+      if (r) helpers.refreshAdmin();
+    };
+  });
+
   ab.querySelectorAll<HTMLButtonElement>("[data-tndel]").forEach((btn) => {
     btn.onclick = async () => {
       const id = btn.dataset.tndel || "";
@@ -1543,6 +1853,96 @@ async function renderAdminTournamentsTab(
       if (r) helpers.refreshAdmin();
     };
   });
+}
+
+function renderTournamentStandingsTableHtml(rows: any[], hasShootoutPoints: boolean) {
+  return `
+    <div class="wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Команда</th>
+            <th>И</th>
+            <th>В</th>
+            ${hasShootoutPoints ? `<th title="Победа по пенальти">ВП</th><th title="Поражение по пенальти">ПП</th>` : `<th>Н</th>`}
+            <th>П</th>
+            <th>Мячи</th>
+            <th>О</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows.map((r: any) => `
+            <tr class="${esc(r.zone || "")}" title="${esc(r.zoneTooltip || r.zoneLabel || "")}">
+              <td><b>${r.pos}</b></td>
+              <td>
+                <div class="row" style="gap:6px;align-items:center">
+                  ${r.logo ? `<img src="${esc(r.logo)}" alt="" style="width:20px;height:20px;object-fit:contain">` : ""}
+                  <a href="#/team/${esc(r.id)}"><b>${esc(r.name)}</b></a>
+                  ${r.zoneLabel ? `<span class="tag sm" style="font-size:10.5px">${esc(r.zoneLabel)}</span>` : ""}
+                </div>
+              </td>
+              <td>${r.p}</td>
+              <td>${r.w}</td>
+              ${hasShootoutPoints ? `<td>${r.wp || 0}</td><td>${r.lp || 0}</td>` : `<td>${r.d}</td>`}
+              <td>${r.l}</td>
+              <td>${r.gf}:${r.ga}</td>
+              <td><b>${r.pts}</b></td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderPlayoffBracketSectionHtml(fxList: any[], teamNameFn: (id: string) => string) {
+  const stageMeta: { key: string; title: string }[] = [
+    { key: "r32", title: "1/16 финала" },
+    { key: "r16", title: "1/8 финала" },
+    { key: "qf", title: "1/4 финала" },
+    { key: "sf", title: "Полуфинал" },
+    { key: "third_place", title: "Матч за 3-е место" },
+    { key: "final", title: "Финал" },
+  ];
+  const present = stageMeta.filter((s) => fxList.some((f) => f.cupStage === s.key));
+  if (!present.length) return "";
+
+  return `
+    <div class="panel" style="margin-bottom:14px">
+      <h3 style="margin-top:0">Сетка плей-офф</h3>
+      <div class="cmp-bracket-stages">
+        ${present.map((st) => {
+          const stFx = fxList.filter((f) => f.cupStage === st.key);
+          const tieIds = [...new Set(stFx.map((f) => f.playoffTieId || f.id))];
+          return `
+            <div class="cmp-bracket-col">
+              <div style="font:700 13.5px Unbounded,sans-serif;color:var(--deep)">${esc(st.title)}</div>
+              ${tieIds.map((tieId) => {
+                const tieFx = stFx.filter((f) => (f.playoffTieId || f.id) === tieId).sort((a, b) => (a.playoffLeg || 1) - (b.playoffLeg || 1));
+                const fFirst = tieFx[0];
+                const hName = fFirst.homeName || teamNameFn(fFirst.home);
+                const aName = fFirst.awayName || teamNameFn(fFirst.away);
+                const summary = tieFx.map((m) =>
+                  m.status === "done"
+                    ? `${m.hg}:${m.ag}${m.pen ? ` (п. ${m.pen.hg ?? m.pen.home}:${m.pen.ag ?? m.pen.away})` : ""}`
+                    : m.status === "live" ? "LIVE" : fmtDateRu(m.gameDate || m.date)
+                ).join(" · ");
+                return `
+                  <a href="#/match/${esc(fFirst.id)}" class="cmp-bracket-card">
+                    <div class="row sp" style="font-size:13px;font-weight:700">
+                      <span>${esc(hName)} — ${esc(aName)}</span>
+                    </div>
+                    <div class="small muted" style="margin-top:4px">${esc(summary)}</div>
+                  </a>
+                `;
+              }).join("")}
+            </div>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
 }
 
 async function renderPublicTournamentsPage(
@@ -1565,22 +1965,29 @@ async function renderPublicTournamentsPage(
   }
 
   const activeTrn = trns.find((x) => x.id === preselectId) || trns[0];
-  const [tb, fxList] = await Promise.all([
+  const [tbFallback, fxList] = await Promise.all([
     helpers.api(`/table/${encodeURIComponent(activeTrn.compId)}`).catch(() => []),
     helpers.api(`/fixtures?comp=${encodeURIComponent(activeTrn.compId)}&compact=1`).catch(() => []),
   ]);
 
   const invList: any[] = activeTrn.invitationsList || [];
+  const hasShootoutPts = activeTrn.formatConfig?.tieBreaker === "penalties_bonus";
+  const groupTables: any[] = activeTrn.groupTables || [];
+  const overallStandings: any[] = Array.isArray(activeTrn.standings) && activeTrn.standings.length ? activeTrn.standings : tbFallback;
+  const bracketHtml = renderPlayoffBracketSectionHtml(fxList || [], helpers.teamName);
 
   app.innerHTML = `
     <div class="cmp-wrap">
       <div class="cmp-hero">
         <div>
-          <div class="cmp-hero-eyebrow">${activeTrn.pauseType === "winter" ? "❄️ Зимний турнир межсезонья" : "☀️ Летний турнир межсезонья"}</div>
+          <div class="cmp-hero-eyebrow">${activeTrn.pauseType === "winter" ? "❄️ Зимний турнир межсезонья" : "☀️ Летний турнир межсезонья"} · ${esc(TOURNAMENT_FORMAT_LIST.find((f) => f.id === activeTrn.formatType)?.shortTitle || "Турнир")}</div>
           <h1 class="cmp-hero-title" style="margin:0 0 6px">${esc(activeTrn.name)}</h1>
           <div class="cmp-hero-sub">
             ${esc(activeTrn.country)}, г. ${esc(activeTrn.city)} · ${esc(activeTrn.stadium || "")} · ${fmtDateRu(activeTrn.startDate)} — ${fmtDateRu(activeTrn.endDate || activeTrn.startDate)}
             ${activeTrn.prizePool > 0 ? ` · Призовой фонд: ${fmtEur(activeTrn.prizePool)}` : ""}
+          </div>
+          <div class="small" style="margin-top:6px;opacity:.9">
+            Регламент: ${esc(describeTournamentFormat(activeTrn))}
           </div>
         </div>
         <div class="cmp-kpis">
@@ -1590,7 +1997,7 @@ async function renderPublicTournamentsPage(
           </div>
           <div class="cmp-kpi">
             <div class="cmp-kpi-lbl">Матчи</div>
-            <div class="cmp-kpi-val">${(fxList || []).length}</div>
+            <div class="cmp-kpi-val">${activeTrn.doneCount || 0}/${(fxList || []).length}</div>
           </div>
         </div>
       </div>
@@ -1601,36 +2008,45 @@ async function renderPublicTournamentsPage(
         </div>
       ` : ""}
 
+      ${activeTrn.championName ? `
+        <div class="cmp-podium">
+          <div class="row" style="gap:10px;align-items:center">
+            ${activeTrn.championLogo ? `<img src="${esc(activeTrn.championLogo)}" alt="" style="width:40px;height:40px;object-fit:contain">` : ""}
+            <div>
+              <div class="small" style="opacity:.82">🏆 Победитель турнира</div>
+              <div style="font:800 20px Unbounded,sans-serif">${esc(activeTrn.championName)}</div>
+            </div>
+          </div>
+          <div class="small" style="line-height:1.5">
+            ${activeTrn.runnerUpName ? `🥈 Финалист / 2-е место: <b>${esc(activeTrn.runnerUpName)}</b>` : ""}
+            ${activeTrn.thirdPlaceName ? `<br>🥉 3-е место: <b>${esc(activeTrn.thirdPlaceName)}</b>` : ""}
+          </div>
+        </div>
+      ` : ""}
+
+      ${bracketHtml}
+
+      ${groupTables.length ? `
+        <div class="cmp-group-grid">
+          ${groupTables.map((g) => `
+            <div class="panel" style="margin:0">
+              <h3 style="margin-top:0">${esc(g.name)}</h3>
+              ${renderTournamentStandingsTableHtml(g.rows || [], hasShootoutPts)}
+            </div>
+          `).join("")}
+        </div>
+      ` : ""}
+
       <div class="cmp-grid-2">
         <div class="panel">
-          <h3 style="margin-top:0">Турнирная таблица</h3>
-          ${Array.isArray(tb) && tb.length ? `
-            <div class="wrap">
-              <table>
-                <thead>
-                  <tr><th>#</th><th>Команда</th><th>И</th><th>В</th><th>Н</th><th>П</th><th>Мячи</th><th>О</th></tr>
-                </thead>
-                <tbody>
-                  ${tb.map((r: any) => `
-                    <tr>
-                      <td><b>${r.pos}</b></td>
-                      <td>
-                        <div class="row" style="gap:6px;align-items:center">
-                          ${r.logo ? `<img src="${esc(r.logo)}" alt="" style="width:20px;height:20px;object-fit:contain">` : ""}
-                          <a href="#/team/${esc(r.id)}"><b>${esc(r.name)}</b></a>
-                        </div>
-                      </td>
-                      <td>${r.p}</td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td>
-                      <td>${r.gf}:${r.ga}</td>
-                      <td><b>${r.pts}</b></td>
-                    </tr>
-                  `).join("")}
-                </tbody>
-              </table>
-            </div>
-          ` : `<div class="empty">Участники ещё формируются.</div>`}
+          <h3 style="margin-top:0">${activeTrn.formatType === "knockout" ? "Участники и приглашения" : groupTables.length ? "Статус приглашений" : "Турнирная таблица"}</h3>
+          ${!groupTables.length && activeTrn.formatType !== "knockout" ? (
+            Array.isArray(overallStandings) && overallStandings.length
+              ? renderTournamentStandingsTableHtml(overallStandings, hasShootoutPts)
+              : `<div class="empty">Участники ещё формируются.</div>`
+          ) : ""}
 
-          <h4 style="margin:14px 0 8px">Статус приглашений</h4>
+          ${(!groupTables.length && activeTrn.formatType !== "knockout") ? `<h4 style="margin:14px 0 8px">Статус приглашений</h4>` : ""}
           <div style="display:flex;flex-direction:column;gap:6px">
             ${invList.map((x) => `
               <div class="row sp" style="padding:6px 10px;border:1px solid var(--line);border-radius:6px;font-size:13px">
@@ -1653,11 +2069,11 @@ async function renderPublicTournamentsPage(
               ${fxList.map((f: any) => `
                 <a href="#/match/${esc(f.id)}" style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:inherit;text-decoration:none">
                   <div>
-                    <div class="small muted">${f.round}-й тур · ${fmtDateRu(f.gameDate || f.date)} ${esc(f.time || "")}</div>
+                    <div class="small muted">${esc(f.label || `${f.round}-й тур`)} · ${fmtDateRu(f.gameDate || f.date)} ${esc(f.time || "")}</div>
                     <div style="font-weight:700;margin-top:2px">${esc(f.homeName || helpers.teamName(f.home))} — ${esc(f.awayName || helpers.teamName(f.away))}</div>
                   </div>
                   <div style="font:700 15px Unbounded,sans-serif;color:var(--deep);white-space:nowrap">
-                    ${f.status === "done" ? `${f.hg}:${f.ag}` : f.status === "live" ? "LIVE" : "—:—"}
+                    ${f.status === "done" ? `${f.hg}:${f.ag}${f.pen ? ` (п.)` : ""}` : f.status === "live" ? "LIVE" : "—:—"}
                   </div>
                 </a>
               `).join("")}

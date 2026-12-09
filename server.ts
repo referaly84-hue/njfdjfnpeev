@@ -187,12 +187,18 @@ import {
   type StadiumActivitiesServerContext,
 } from "./server_stadium_activities.ts";
 import {
+  advanceSeasonalTournament,
+  computeTournamentGroupTables,
+  computeTournamentStandings,
   ensureCampsDb,
+  estimateTournamentTotalRounds,
   generateTournamentSchedule,
   getClubCampsSummary,
   getPlayerCampMatchBonus,
+  normalizeTournamentFormatConfig,
   registerCampsAndTournamentsRoutes,
   resolveWorldLocation,
+  TOURNAMENT_FORMATS,
   type CampsTournamentsContext,
 } from "./server_camps_tournaments.ts";
 
@@ -15001,6 +15007,12 @@ ${competingText}
   };
 }
 function table(comp, beforeDate) {
+  if (String(comp).startsWith("tournament_")) {
+    const trn = (db.tournaments || []).find((x: any) => x && (x.compId === comp || "tournament_" + x.id === comp));
+    if (trn) {
+      return computeTournamentStandings(getCampsCtx(), trn, undefined, undefined, beforeDate);
+    }
+  }
   let ids = db.teams.filter((t) => t.comp === comp).map((t) => t.id);
   if (comp === "media_cup" || String(comp).startsWith("tournament_")) {
     const s = /* @__PURE__ */ new Set();
@@ -23670,6 +23682,7 @@ async function finish(id) {
   const settledStadium = settleMatchdayStadium(getStadiumActCtx(), f, m);
   updateMoraleAfterMatch(getMoraleCtx(), f, m);
   if (f.comp === "cup") advanceCup();
+  if (String(f.comp || "").startsWith("tournament_")) advanceSeasonalTournament(getCampsCtx(), f.comp);
   const isFriendlyMatch = f.comp === FRIENDLY_COMP;
   const isNationalMatch = f.comp === "national" || f.comp === "national_u21";
   const skipClubDisc = isFriendlyMatch || isNationalMatch;
@@ -24080,7 +24093,8 @@ ${esc(k.text)}
   }
 }
 function checkPlayoffShootout(f, m: any = null) {
-  if (f.comp !== "playoff" && f.comp !== "playoff_rpl_fnl") return;
+  const isTrnPo = String(f.comp || "").startsWith("tournament_") && !!f.tournamentPlayoff;
+  if (f.comp !== "playoff" && f.comp !== "playoff_rpl_fnl" && !isTrnPo) return;
   if (f.playoffLeg === 2) {
     const leg1 = db.fixtures.find((x) => x.season === f.season && x.playoffTieId === f.playoffTieId && x.playoffLeg === 1);
     if (leg1 && (leg1.status === "done" || leg1.hg !== null)) {
@@ -37803,6 +37817,7 @@ app.post("/api/admin/fixture", admin, (req, res) => {
     settlePredictionsForFixture(getAdsCtx(), f);
     invalidateAgg();
     advanceCup();
+    if (String(f.comp || "").startsWith("tournament_")) advanceSeasonalTournament(getCampsCtx(), f.comp);
     void maybeSendRoundAwardsToTg(f);
   }
   const gDate = String(req.body.gameDate || req.body.date || "").trim();
@@ -38061,6 +38076,7 @@ app.post("/api/admin/fixture/tech-defeat", admin, (req, res) => {
   reconcileRefereeStats();
   invalidateAgg();
   if (f.comp === "cup") advanceCup();
+  if (String(f.comp || "").startsWith("tournament_")) advanceSeasonalTournament(getCampsCtx(), f.comp);
   saveNow(true);
   if (wasLive) {
     try { pushLive(f.id, { type: "end" }); } catch {}
@@ -41468,6 +41484,7 @@ app.post("/api/admin/friendly/resolve", admin, (req, res) => {
 });
 app.get("/api/tournaments", (req, res) => {
   ensureCampsDb(db);
+  const ctx = getCampsCtx();
   const tournaments = (db.tournaments || []).map((trn: any) => {
     const invList = Object.values(trn.invitations || {}).map((inv: any) => ({
       ...inv,
@@ -41475,10 +41492,22 @@ app.get("/api/tournaments", (req, res) => {
       teamLogo: teamLogo(inv.teamId),
       isOwned: isClubOwned(inv.teamId),
     }));
+    const normFmt = normalizeTournamentFormatConfig(trn.formatType, trn.formatConfig, (trn.teamIds || []).length || 2);
     const fixturesCount = (db.fixtures || []).filter((f: any) => f.comp === trn.compId).length;
     const doneCount = (db.fixtures || []).filter((f: any) => f.comp === trn.compId && f.status === "done").length;
+    const groupTables = computeTournamentGroupTables(ctx, trn);
+    const standings = normFmt.formatType === "groups_playoff" ? [] : computeTournamentStandings(ctx, trn);
     return {
       ...trn,
+      formatType: normFmt.formatType,
+      formatTitle: normFmt.formatTitle,
+      formatConfig: normFmt.formatConfig,
+      groupTables,
+      standings,
+      championName: trn.championId ? tn(trn.championId) : null,
+      championLogo: trn.championId ? teamLogo(trn.championId) : null,
+      runnerUpName: trn.runnerUpId ? tn(trn.runnerUpId) : null,
+      thirdPlaceName: trn.thirdPlaceId ? tn(trn.thirdPlaceId) : null,
       invitationsList: invList,
       acceptedCount: invList.filter((x: any) => x.status === "accepted").length,
       pendingCount: invList.filter((x: any) => x.status === "pending").length,
@@ -41487,14 +41516,18 @@ app.get("/api/tournaments", (req, res) => {
       doneCount,
     };
   });
-  res.json({ tournaments });
+  res.json({ tournaments, formats: TOURNAMENT_FORMATS });
 });
 app.post("/api/admin/tournament", admin, (req, res) => {
   ensureCampsDb(db);
-  const { name, pauseType, country, city, stadium, startDate, endDate, matchIntervalDays, prizePool, description, teamIds, autoAcceptUnowned, generateNow } = req.body;
+  const { name, pauseType, formatType, formatConfig, country, city, stadium, startDate, endDate, matchIntervalDays, prizePool, description, teamIds, autoAcceptUnowned, generateNow } = req.body;
   if (!name || !country || !city || !startDate) return fail(res, "Заполните название, страну, город и дату начала");
   const teams = Array.isArray(teamIds) ? [...new Set(teamIds.map((id: any) => String(id)).filter((id: string) => team(id)))] : [];
-  if (teams.length < 2) return fail(res, "Пригласите минимум 2 команды");
+  const normFmt = normalizeTournamentFormatConfig(formatType, formatConfig, teams.length);
+  const fmtMeta = TOURNAMENT_FORMATS.find((f) => f.id === normFmt.formatType)!;
+  if (teams.length < fmtMeta.minTeams) {
+    return fail(res, `Для формата «${fmtMeta.title}» пригласите минимум ${fmtMeta.minTeams} команды`);
+  }
   const tid = "trn_" + uid();
   const compId = "tournament_" + tid;
   const loc = resolveWorldLocation({ country: String(country).trim(), city: String(city).trim() });
@@ -41525,7 +41558,7 @@ app.post("/api/admin/tournament", admin, (req, res) => {
         type: "tournament_invite",
         subtype: "invited",
         title: `Приглашение на ${pauseType === "winter" ? "зимний" : "летний"} турнир «${String(name).trim()}»`,
-        message: `Администрация пригласила ваш клуб на турнир в г. ${loc.city} (${loc.country}), старт ${startDate}. Вы можете согласиться (с оплатой дороги) или отказаться в разделе «Сборы и турниры».`,
+        message: `Администрация пригласила ваш клуб на турнир (${normFmt.formatTitle}) в г. ${loc.city} (${loc.country}), старт ${startDate}. Вы можете согласиться (с оплатой дороги) или отказаться в разделе «Сборы и турниры».`,
         amount: 0,
         formattedAmount: "",
         createdAt: Date.now(),
@@ -41536,7 +41569,7 @@ app.post("/api/admin/tournament", admin, (req, res) => {
     }
   }
 
-  const roundsEst = teams.length % 2 === 0 ? teams.length - 1 : teams.length;
+  const roundsEst = estimateTournamentTotalRounds(normFmt.formatType, normFmt.formatConfig, teams.length);
   const computedEndDate = endDate && /^\d{4}-\d{2}-\d{2}$/.test(String(endDate)) && String(endDate) >= startDate
     ? String(endDate)
     : addDays(startDate, roundsEst * interval);
@@ -41546,6 +41579,9 @@ app.post("/api/admin/tournament", admin, (req, res) => {
     compId,
     name: String(name).trim(),
     pauseType: pauseType === "winter" ? "winter" : "summer",
+    formatType: normFmt.formatType,
+    formatTitle: normFmt.formatTitle,
+    formatConfig: normFmt.formatConfig,
     country: loc.country,
     city: loc.city,
     stadium: cleanTxt(stadium || `${loc.city} Арена`, 80),
@@ -41562,7 +41598,7 @@ app.post("/api/admin/tournament", admin, (req, res) => {
   db.tournaments.push(trn);
 
   let matchesCreated = 0;
-  if (generateNow && acceptedInit.length >= 2) {
+  if (generateNow && acceptedInit.length >= fmtMeta.minTeams) {
     matchesCreated = generateTournamentSchedule(getCampsCtx(), trn);
   }
   save();

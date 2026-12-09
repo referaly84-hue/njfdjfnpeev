@@ -85,6 +85,86 @@ export interface TrainingCampRecord {
 }
 
 export type TournamentInviteStatus = "pending" | "accepted" | "declined";
+export type TournamentFormatType =
+  | "round_robin_1"
+  | "round_robin_2"
+  | "league_final"
+  | "groups_playoff"
+  | "knockout"
+  | "swiss";
+export type TournamentTieBreakerMode =
+  | "none"
+  | "penalties_bonus"
+  | "extra_then_penalties"
+  | "penalties";
+export type TournamentMatchDuration = "2x45" | "2x40" | "2x35" | "2x30" | "3x30";
+export type TournamentVarMode = "auto" | "on" | "off";
+
+export interface TournamentFormatConfig {
+  groupCount: number;
+  groupLegs: 1 | 2;
+  advancePerGroup: 1 | 2;
+  playoffLegs: 1 | 2;
+  finalSingleLeg: boolean;
+  thirdPlaceMatch: boolean;
+  swissRounds: number;
+  swissPlayoffTop: 0 | 4 | 8;
+  tieBreaker: TournamentTieBreakerMode;
+  matchDuration: TournamentMatchDuration;
+  varMode: TournamentVarMode;
+}
+
+export const TOURNAMENT_FORMATS: {
+  id: TournamentFormatType;
+  title: string;
+  shortTitle: string;
+  minTeams: number;
+  desc: string;
+}[] = [
+  {
+    id: "round_robin_1",
+    title: "Круговой турнир (1 круг)",
+    shortTitle: "1 круг",
+    minTeams: 2,
+    desc: "Каждый с каждым по 1 разу на нейтральном или домашнем поле. Победитель определяется по таблице.",
+  },
+  {
+    id: "round_robin_2",
+    title: "Круговой турнир (2 круга)",
+    shortTitle: "2 круга",
+    minTeams: 2,
+    desc: "Двухкруговой мини-чемпионат: каждый соперник играет дважды со сменой хозяев.",
+  },
+  {
+    id: "league_final",
+    title: "Гладкий этап + Финал",
+    shortTitle: "Лига + Финал",
+    minTeams: 3,
+    desc: "Сначала все играют 1 круг в общей таблице, затем 1-е и 2-е места разыгрывают Финал (и опц. матч за 3-е место).",
+  },
+  {
+    id: "groups_playoff",
+    title: "Группы + Плей-офф",
+    shortTitle: "Группы + ПО",
+    minTeams: 4,
+    desc: "Разбиение на 2–4 группы, круговой этап внутри групп и автоматический выход лучших команд в плей-офф.",
+  },
+  {
+    id: "knockout",
+    title: "Плей-офф на выбывание",
+    shortTitle: "На вылет",
+    minTeams: 2,
+    desc: "Классическая кубковая сетка на выбывание с раундами из 1 или 2 матчей и финалом.",
+  },
+  {
+    id: "swiss",
+    title: "Швейцарская система",
+    shortTitle: "Швейцарка",
+    minTeams: 4,
+    desc: "Динамические туры (пары подбираются по текущим очкам без повторов) и опциональный плей-офф Топ-4/Топ-8.",
+  },
+];
+
 export type TournamentTravelMode =
   | "from_camp"
   | "club_bus"
@@ -1438,22 +1518,213 @@ function updateCampStatuses(db: any, gameDate: string) {
   }
 }
 
-export function generateTournamentSchedule(ctx: CampsTournamentsContext, trn: any) {
-  const db = ctx.getDb();
-  const acceptedIds = Object.values(trn.invitations || {})
-    .filter((x: any) => x && x.status === "accepted" && ctx.team(x.teamId))
-    .map((x: any) => x.teamId);
-  trn.teamIds = acceptedIds;
-  if (acceptedIds.length < 2) {
-    throw new Error("Для формирования расписания нужно минимум 2 подтвердившие участие команды");
-  }
-  // Remove previous scheduled fixtures of this tournament if regenerating
-  db.fixtures = (db.fixtures || []).filter((f: any) => !(f.comp === trn.compId && f.status === "scheduled"));
+export function normalizeTournamentFormatConfig(
+  rawFormatType: any,
+  rawConfig: any = {},
+  teamCount = 4
+): { formatType: TournamentFormatType; formatTitle: string; formatConfig: TournamentFormatConfig } {
+  const validFormats = new Set<TournamentFormatType>([
+    "round_robin_1",
+    "round_robin_2",
+    "league_final",
+    "groups_playoff",
+    "knockout",
+    "swiss",
+  ]);
+  const formatType: TournamentFormatType = validFormats.has(rawFormatType)
+    ? rawFormatType
+    : "round_robin_1";
+  const formatDef = TOURNAMENT_FORMATS.find((f) => f.id === formatType)!;
 
-  const arr: (string | null)[] = ctx.shuffle([...acceptedIds], Math.random);
+  const cfgObj = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
+  const rawGC = Math.min(4, Math.max(2, Math.round(Number(cfgObj.groupCount || 2))));
+  const maxPossibleGroups = Math.max(1, Math.floor(Math.max(2, teamCount) / 2));
+  const groupCount = formatType === "groups_playoff" ? Math.min(rawGC, maxPossibleGroups) : rawGC;
+  const groupLegs: 1 | 2 = Number(cfgObj.groupLegs) === 2 ? 2 : 1;
+  const advancePerGroup: 1 | 2 = Number(cfgObj.advancePerGroup) === 1 ? 1 : 2;
+  const playoffLegs: 1 | 2 = Number(cfgObj.playoffLegs) === 2 ? 2 : 1;
+  const finalSingleLeg = cfgObj.finalSingleLeg !== false;
+  const thirdPlaceMatch = !!cfgObj.thirdPlaceMatch;
+  const swissRounds = Math.min(7, Math.max(2, Math.round(Number(cfgObj.swissRounds || Math.min(5, Math.max(3, teamCount - 1))))));
+  const sptNum = Number(cfgObj.swissPlayoffTop || 0);
+  const swissPlayoffTop: 0 | 4 | 8 = sptNum === 8 ? 8 : sptNum === 4 ? 4 : 0;
+  const tbRaw = String(cfgObj.tieBreaker || "none");
+  const tieBreaker: TournamentTieBreakerMode = ["none", "penalties_bonus", "extra_then_penalties", "penalties"].includes(tbRaw)
+    ? (tbRaw as TournamentTieBreakerMode)
+    : "none";
+  const durRaw = String(cfgObj.matchDuration || "2x45");
+  const matchDuration: TournamentMatchDuration = ["2x45", "2x40", "2x35", "2x30", "3x30"].includes(durRaw)
+    ? (durRaw as TournamentMatchDuration)
+    : "2x45";
+  const varRaw = String(cfgObj.varMode || "auto");
+  const varMode: TournamentVarMode = ["auto", "on", "off"].includes(varRaw) ? (varRaw as TournamentVarMode) : "auto";
+
+  return {
+    formatType,
+    formatTitle: formatDef.title,
+    formatConfig: {
+      groupCount,
+      groupLegs,
+      advancePerGroup,
+      playoffLegs,
+      finalSingleLeg,
+      thirdPlaceMatch,
+      swissRounds,
+      swissPlayoffTop,
+      tieBreaker,
+      matchDuration,
+      varMode,
+    },
+  };
+}
+
+export function estimateTournamentTotalRounds(
+  formatType: TournamentFormatType,
+  cfg: TournamentFormatConfig,
+  teamCount: number
+): number {
+  const n = Math.max(2, teamCount);
+  const baseRr = n % 2 === 0 ? n - 1 : n;
+  if (formatType === "round_robin_1") return baseRr;
+  if (formatType === "round_robin_2") return baseRr * 2;
+  if (formatType === "league_final") return baseRr + 1;
+  if (formatType === "groups_playoff") {
+    const gc = Math.max(1, Math.min(cfg.groupCount, Math.floor(n / 2)));
+    const perG = Math.ceil(n / gc);
+    const gRounds = (perG % 2 === 0 ? perG - 1 : perG) * cfg.groupLegs;
+    const qTeams = Math.min(n, gc * cfg.advancePerGroup);
+    const poRounds = qTeams > 4 ? 3 : qTeams > 2 ? 2 : 1;
+    return gRounds + poRounds * (cfg.playoffLegs === 2 ? 2 : 1);
+  }
+  if (formatType === "knockout") {
+    const poRounds = Math.max(1, Math.ceil(Math.log2(n)));
+    return (poRounds - 1) * cfg.playoffLegs + (cfg.finalSingleLeg ? 1 : cfg.playoffLegs);
+  }
+  if (formatType === "swiss") {
+    const po = cfg.swissPlayoffTop === 8 ? 3 : cfg.swissPlayoffTop === 4 ? 2 : 0;
+    return cfg.swissRounds + po;
+  }
+  return baseRr;
+}
+
+function resolveMatchDurationSpec(dur: TournamentMatchDuration) {
+  const map: Record<TournamentMatchDuration, { periodsCount: number; periodMinutes: number; totalMinutes: number; isCustom: boolean }> = {
+    "2x45": { periodsCount: 2, periodMinutes: 45, totalMinutes: 90, isCustom: false },
+    "2x40": { periodsCount: 2, periodMinutes: 40, totalMinutes: 80, isCustom: true },
+    "2x35": { periodsCount: 2, periodMinutes: 35, totalMinutes: 70, isCustom: true },
+    "2x30": { periodsCount: 2, periodMinutes: 30, totalMinutes: 60, isCustom: true },
+    "3x30": { periodsCount: 3, periodMinutes: 30, totalMinutes: 90, isCustom: true },
+  };
+  return map[dur] || map["2x45"];
+}
+
+function buildTournamentFixtureRuleFields(
+  trn: any,
+  stageKind: "group" | "league" | "swiss" | "playoff" | "final" | "third_place",
+  leg: 1 | 2 = 1,
+  totalLegs: 1 | 2 = 1
+) {
+  const { formatConfig: cfg } = normalizeTournamentFormatConfig(trn.formatType, trn.formatConfig, (trn.teamIds || []).length || 4);
+  const mf = resolveMatchDurationSpec(cfg.matchDuration);
+  const isKnockout = stageKind === "playoff" || stageKind === "final" || stageKind === "third_place";
+
+  let tbMode = "none";
+  if (isKnockout) {
+    if (totalLegs === 2 && leg === 1) {
+      tbMode = "none";
+    } else {
+      tbMode = cfg.tieBreaker === "extra_then_penalties" ? "extra_then_penalties" : "penalties";
+    }
+  } else {
+    if (cfg.tieBreaker === "penalties_bonus" || cfg.tieBreaker === "penalties") {
+      tbMode = "penalties";
+    } else if (cfg.tieBreaker === "extra_then_penalties") {
+      tbMode = "extra_then_penalties";
+    } else {
+      tbMode = "none";
+    }
+  }
+
+  const out: any = {
+    matchFormat: mf,
+    tieBreakerRule: {
+      mode: tbMode,
+      hasExtraTime: tbMode === "extra_then_penalties",
+      hasShootout: tbMode === "extra_then_penalties" || tbMode === "penalties",
+      alwaysShootout: false,
+      extraPeriodsCount: 2,
+      extraPeriodMinutes: 15,
+      goldenGoal: false,
+      shootoutKicks: 5,
+      isCustom: tbMode !== "none",
+    },
+  };
+  if (cfg.varMode === "on") out.varEnabled = true;
+  else if (cfg.varMode === "off") out.varEnabled = false;
+  return out;
+}
+
+function createTournamentFixture(
+  ctx: CampsTournamentsContext,
+  trn: any,
+  opts: {
+    round: number;
+    date: string;
+    slot: number;
+    home: string;
+    away: string;
+    label: string;
+    cupStage: string;
+    stageKind: "group" | "league" | "swiss" | "playoff" | "final" | "third_place";
+    groupId?: string;
+    playoffTieId?: string;
+    playoffLeg?: 1 | 2;
+    totalLegs?: 1 | 2;
+    tournamentPlayoff?: boolean;
+  }
+) {
+  const rules = buildTournamentFixtureRuleFields(trn, opts.stageKind, opts.playoffLeg || 1, opts.totalLegs || 1);
+  const times = ["13:30", "16:30", "19:30", "21:00"];
+  const fxObj: any = {
+    id: ctx.uid(),
+    season: ctx.S(),
+    comp: trn.compId,
+    round: opts.round,
+    date: opts.date,
+    gameDate: opts.date,
+    realDate: opts.date,
+    time: times[opts.slot % times.length],
+    realTime: times[opts.slot % times.length],
+    home: opts.home,
+    away: opts.away,
+    status: "scheduled",
+    hg: null,
+    ag: null,
+    pos: 0,
+    neutralField: true,
+    country: trn.country,
+    city: trn.city,
+    stadium: trn.stadium || `${trn.city} Арена`,
+    tournamentName: trn.name,
+    pauseType: trn.pauseType,
+    venue: `${trn.city}, ${trn.country}`,
+    label: opts.label,
+    cupStage: opts.cupStage,
+    ...(opts.groupId ? { groupId: opts.groupId } : {}),
+    ...(opts.playoffTieId ? { playoffTieId: opts.playoffTieId } : {}),
+    ...(opts.playoffLeg ? { playoffLeg: opts.playoffLeg } : {}),
+    ...(opts.tournamentPlayoff ? { tournamentPlayoff: true } : {}),
+    ...rules,
+  };
+  ctx.assignReferee(fxObj);
+  return fxObj;
+}
+
+function buildRoundRobinPairs(ids: string[], legs: 1 | 2, shuffleFn: <T>(arr: T[], rnd?: () => number) => T[]): [string, string][][] {
+  const arr: (string | null)[] = shuffleFn([...ids], Math.random);
   if (arr.length % 2) arr.push(null);
   const n = arr.length;
-  const trnRounds: [string, string][][] = [];
+  const leg1Rounds: [string, string][][] = [];
   for (let k = 0; k < n - 1; k++) {
     const pairs: [string, string][] = [];
     for (let i = 0; i < n / 2; i++) {
@@ -1464,45 +1735,815 @@ export function generateTournamentSchedule(ctx: CampsTournamentsContext, trn: an
         pairs.push(Math.random() < 0.5 ? [base[1], base[0]] : base);
       }
     }
-    trnRounds.push(ctx.shuffle(pairs, Math.random));
+    leg1Rounds.push(shuffleFn(pairs, Math.random));
     arr.splice(1, 0, arr.pop()!);
   }
+  const rounds = shuffleFn(leg1Rounds, Math.random);
+  if (legs === 2) {
+    const leg2Rounds = rounds.map((pairs) => pairs.map(([h, a]): [string, string] => [a, h]));
+    return [...rounds, ...leg2Rounds];
+  }
+  return rounds;
+}
 
-  const interval = Math.max(1, Number(trn.matchIntervalDays || 3));
-  const roundsShuffled = ctx.shuffle(trnRounds, Math.random);
-  let createdCount = 0;
-  roundsShuffled.forEach((pairs, rIdx) => {
-    const matchDate = ctx.addDays(trn.startDate, rIdx * interval);
-    pairs.forEach(([home, away], slot) => {
-      const fxObj = {
-        id: ctx.uid(),
-        season: ctx.S(),
-        comp: trn.compId,
-        round: rIdx + 1,
-        date: matchDate,
-        gameDate: matchDate,
-        realDate: matchDate,
-        time: ["14:00", "17:00", "19:30"][slot % 3],
-        realTime: ["14:00", "17:00", "19:30"][slot % 3],
+function knockoutStageMeta(tieCount: number): { cupStage: string; label: string } {
+  if (tieCount === 1) return { cupStage: "final", label: "Финал" };
+  if (tieCount === 2) return { cupStage: "sf", label: "1/2 финала" };
+  if (tieCount <= 4) return { cupStage: "qf", label: "1/4 финала" };
+  if (tieCount <= 8) return { cupStage: "r16", label: "1/8 финала" };
+  return { cupStage: "r32", label: "1/16 финала" };
+}
+
+export function computeTournamentStandings(
+  ctx: CampsTournamentsContext,
+  trn: any,
+  teamIdsSubset?: string[],
+  groupIdFilter?: string,
+  beforeDate?: string
+) {
+  const db = ctx.getDb();
+  const { formatType, formatConfig } = normalizeTournamentFormatConfig(
+    trn.formatType,
+    trn.formatConfig,
+    (trn.teamIds || []).length || 4
+  );
+  const shootoutBonus = formatConfig.tieBreaker === "penalties_bonus";
+  const isSwiss = formatType === "swiss";
+
+  const idSet = new Set<string>(teamIdsSubset || trn.teamIds || []);
+  const allFx = (db.fixtures || []).filter(
+    (f: any) => f && f.comp === trn.compId && f.season === ctx.S() && (!beforeDate || f.date < beforeDate)
+  );
+  const tableFx = allFx.filter((f: any) => {
+    const st = String(f.cupStage || "");
+    if (groupIdFilter) return st === "group" && f.groupId === groupIdFilter;
+    if (st && !["league", "group", "swiss"].includes(st)) return false;
+    return true;
+  });
+
+  if (!teamIdsSubset) {
+    tableFx.forEach((f: any) => {
+      if (f.home) idSet.add(f.home);
+      if (f.away) idSet.add(f.away);
+    });
+  }
+
+  const R: Record<string, any> = {};
+  for (const tid of idSet) {
+    R[tid] = {
+      id: tid,
+      name: ctx.tn(tid),
+      logo: ctx.teamLogo(tid),
+      p: 0,
+      w: 0,
+      wp: 0,
+      d: 0,
+      lp: 0,
+      l: 0,
+      gf: 0,
+      ga: 0,
+      gd: 0,
+      pts: 0,
+      byes: 0,
+      form: [] as string[],
+    };
+  }
+
+  if (isSwiss && trn.swissByes && typeof trn.swissByes === "object") {
+    for (const [tid, cntRaw] of Object.entries(trn.swissByes)) {
+      const cnt = Number(cntRaw || 0);
+      if (R[tid] && cnt > 0) {
+        R[tid].byes = cnt;
+        R[tid].pts += cnt * 3;
+      }
+    }
+  }
+
+  const doneFx = tableFx
+    .filter((f: any) => f.status === "done")
+    .sort((a: any, b: any) => ((a.date || "") + (a.time || "")).localeCompare((b.date || "") + (b.time || "")));
+
+  for (const f of doneFx) {
+    if (f.tech?.both) {
+      for (const tid of [f.home, f.away]) {
+        const r = R[tid];
+        if (r) {
+          r.p++;
+          r.l++;
+          r.form.push("П");
+        }
+      }
+      continue;
+    }
+    const hg = Number(f.hg ?? 0);
+    const ag = Number(f.ag ?? 0);
+    for (const [tid, side, gf, ga] of [
+      [f.home, "home", hg, ag],
+      [f.away, "away", ag, hg],
+    ] as [string, "home" | "away", number, number][]) {
+      const r = R[tid];
+      if (!r) continue;
+      r.p++;
+      r.gf += gf;
+      r.ga += ga;
+      if (gf > ga) {
+        r.w++;
+        r.pts += 3;
+        r.form.push("В");
+      } else if (gf === ga) {
+        if (shootoutBonus && f.pen?.winner) {
+          if (f.pen.winner === side) {
+            r.wp++;
+            r.pts += 2;
+            r.form.push("Вп");
+          } else {
+            r.lp++;
+            r.pts += 1;
+            r.form.push("Пп");
+          }
+        } else {
+          r.d++;
+          r.pts += 1;
+          r.form.push("Н");
+        }
+      } else {
+        r.l++;
+        r.form.push("П");
+      }
+    }
+  }
+
+  const rows = Object.values(R).sort(
+    (a: any, b: any) =>
+      b.pts - a.pts ||
+      b.w + b.wp - (a.w + a.wp) ||
+      b.gf - b.ga - (a.gf - a.ga) ||
+      b.gf - a.gf ||
+      a.name.localeCompare(b.name)
+  );
+  rows.forEach((r: any, idx: number) => {
+    r.pos = idx + 1;
+    r.gd = r.gf - r.ga;
+    r.form = r.form.slice(-5).join("");
+    if (formatType === "groups_playoff" && idx < formatConfig.advancePerGroup) {
+      r.zone = "zone-ch";
+      r.zoneLabel = "Выход в плей-офф";
+    } else if (formatType === "league_final" && idx < 2) {
+      r.zone = "zone-ch";
+      r.zoneLabel = "Финал";
+    } else if (formatType === "league_final" && formatConfig.thirdPlaceMatch && idx < 4) {
+      r.zone = "zone-el";
+      r.zoneLabel = "Матч за 3-е место";
+    } else if (formatType === "swiss" && formatConfig.swissPlayoffTop > 0 && idx < formatConfig.swissPlayoffTop) {
+      r.zone = "zone-ch";
+      r.zoneLabel = `Плей-офф Топ-${formatConfig.swissPlayoffTop}`;
+    } else if ((formatType === "round_robin_1" || formatType === "round_robin_2") && idx === 0) {
+      r.zone = "zone-ch";
+      r.zoneLabel = "Лидер";
+    }
+  });
+  return rows;
+}
+
+export function computeTournamentGroupTables(ctx: CampsTournamentsContext, trn: any) {
+  const { formatType, formatConfig } = normalizeTournamentFormatConfig(
+    trn.formatType,
+    trn.formatConfig,
+    (trn.teamIds || []).length || 4
+  );
+  if (formatType !== "groups_playoff" || !Array.isArray(trn.groups) || !trn.groups.length) {
+    return [];
+  }
+  return trn.groups.map((g: any) => ({
+    id: g.id,
+    name: g.name,
+    rows: computeTournamentStandings(ctx, trn, g.teamIds || [], g.id),
+    advanceCount: formatConfig.advancePerGroup,
+  }));
+}
+
+function resolveFixtureOrTieOutcome(fixtures: any[], tieFixtures: any[]): { winner: string | null; loser: string | null } {
+  if (!tieFixtures.length || tieFixtures.some((f) => f.status !== "done")) {
+    return { winner: null, loser: null };
+  }
+  if (tieFixtures.length === 1) {
+    const f = tieFixtures[0];
+    if (f.tech?.winner === "home") return { winner: f.home, loser: f.away };
+    if (f.tech?.winner === "away") return { winner: f.away, loser: f.home };
+    const hg = Number(f.hg ?? 0);
+    const ag = Number(f.ag ?? 0);
+    if (hg > ag) return { winner: f.home, loser: f.away };
+    if (ag > hg) return { winner: f.away, loser: f.home };
+    if (f.pen?.winner === "home") return { winner: f.home, loser: f.away };
+    if (f.pen?.winner === "away") return { winner: f.away, loser: f.home };
+    return { winner: f.home, loser: f.away };
+  }
+
+  const ordered = tieFixtures.slice().sort((a, b) => Number(a.playoffLeg || 1) - Number(b.playoffLeg || 1));
+  const f1 = ordered[0];
+  const f2 = ordered[ordered.length - 1];
+  const teamA = f1.home;
+  const teamB = f1.away;
+  let gA = 0;
+  let gB = 0;
+  for (const fxItem of ordered) {
+    if (fxItem.home === teamA) {
+      gA += Number(fxItem.hg ?? 0);
+      gB += Number(fxItem.ag ?? 0);
+    } else {
+      gB += Number(fxItem.hg ?? 0);
+      gA += Number(fxItem.ag ?? 0);
+    }
+  }
+  if (f2.tech?.winner === "home") return { winner: f2.home, loser: f2.away };
+  if (f2.tech?.winner === "away") return { winner: f2.away, loser: f2.home };
+  if (gA > gB) return { winner: teamA, loser: teamB };
+  if (gB > gA) return { winner: teamB, loser: teamA };
+  if (f2.pen?.winner === "home") return { winner: f2.home, loser: f2.away };
+  if (f2.pen?.winner === "away") return { winner: f2.away, loser: f2.home };
+  return { winner: teamA, loser: teamB };
+}
+
+function finalizeTournamentAndPayPrizes(
+  ctx: CampsTournamentsContext,
+  trn: any,
+  championId: string | null,
+  runnerUpId: string | null,
+  thirdPlaceId: string | null
+) {
+  const db = ctx.getDb();
+  trn.status = "finished";
+  trn.championId = championId || null;
+  trn.runnerUpId = runnerUpId || null;
+  trn.thirdPlaceId = thirdPlaceId || null;
+  if (trn.prizesPaid) return;
+
+  const pool = Math.max(0, Number(trn.prizePool || 0));
+  trn.prizesPaid = true;
+  if (pool <= 0) return;
+
+  const payouts: { tid: string | null; share: number; place: string }[] = thirdPlaceId
+    ? [
+        { tid: championId, share: 0.5, place: "1-е место (Чемпион)" },
+        { tid: runnerUpId, share: 0.3, place: "2-е место (Финалист)" },
+        { tid: thirdPlaceId, share: 0.2, place: "3-е место" },
+      ]
+    : [
+        { tid: championId, share: 0.65, place: "1-е место (Победитель)" },
+        { tid: runnerUpId, share: 0.35, place: "2-е место" },
+      ];
+
+  const nowIso = new Date().toISOString();
+  if (!Array.isArray(db.budgetHistory)) db.budgetHistory = [];
+
+  for (const p of payouts) {
+    if (!p.tid) continue;
+    const t = ctx.team(p.tid);
+    const amount = Math.round(pool * p.share);
+    if (!t || amount <= 0) continue;
+    const prevBudget = Number(t.budget || 0);
+    t.budget = prevBudget + amount;
+    db.budgetHistory.push({
+      id: ctx.uid(),
+      teamId: t.id,
+      teamName: t.name,
+      amount,
+      prevBudget,
+      newBudget: t.budget,
+      type: "tournament_prize",
+      typeLabel: `Призовые: ${trn.name}`,
+      description: `${p.place} на турнире «${trn.name}»: +€${amount.toLocaleString("ru-RU")}`,
+      date: nowIso,
+    });
+    pushClubNotification(db, ctx.uid, t.id, {
+      type: "tournament_prize",
+      subtype: "prize_paid",
+      title: `Призовые турнира «${trn.name}»`,
+      message: `Команда заняла ${p.place} на турнире «${trn.name}» и получила +€${amount.toLocaleString("ru-RU")}.`,
+      amount,
+      formattedAmount: `+€${amount.toLocaleString("ru-RU")}`,
+    });
+  }
+}
+
+function spawnKnockoutRoundMatches(
+  ctx: CampsTournamentsContext,
+  trn: any,
+  opts: {
+    pairs: [string, string][];
+    roundNum: number;
+    startDate: string;
+    cupStage: string;
+    stageLabel: string;
+    totalLegs: 1 | 2;
+    intervalDays: number;
+  }
+) {
+  const db = ctx.getDb();
+  const created: any[] = [];
+  const isFinal = opts.cupStage === "final" || opts.cupStage === "third_place";
+  const legs = isFinal && trn.formatConfig?.finalSingleLeg !== false ? 1 : opts.totalLegs;
+
+  opts.pairs.forEach(([home, away], idx) => {
+    const tieId = `trntie_${trn.id}_${opts.cupStage}_${opts.roundNum}_${idx + 1}`;
+    const legLabelBase = opts.pairs.length > 1 ? `${opts.stageLabel} · Матч ${idx + 1}` : opts.stageLabel;
+    if (legs === 2) {
+      const f1 = createTournamentFixture(ctx, trn, {
+        round: opts.roundNum,
+        date: opts.startDate,
+        slot: idx,
         home,
         away,
-        status: "scheduled",
-        hg: null,
-        ag: null,
-        pos: 0,
-        neutralField: true,
-        country: trn.country,
-        city: trn.city,
-        stadium: trn.stadium || `${trn.city} Арена`,
-        tournamentName: trn.name,
-        pauseType: trn.pauseType,
-        venue: `${trn.city}, ${trn.country}`,
-      };
-      ctx.assignReferee(fxObj);
-      db.fixtures.push(fxObj);
-      createdCount++;
-    });
+        label: `${legLabelBase} (1-й матч)`,
+        cupStage: opts.cupStage,
+        stageKind: opts.cupStage === "final" ? "final" : opts.cupStage === "third_place" ? "third_place" : "playoff",
+        playoffTieId: tieId,
+        playoffLeg: 1,
+        totalLegs: 2,
+        tournamentPlayoff: true,
+      });
+      const f2Date = ctx.addDays(opts.startDate, opts.intervalDays);
+      const f2 = createTournamentFixture(ctx, trn, {
+        round: opts.roundNum + 1,
+        date: f2Date,
+        slot: idx,
+        home: away,
+        away: home,
+        label: `${legLabelBase} (Ответный матч)`,
+        cupStage: opts.cupStage,
+        stageKind: opts.cupStage === "final" ? "final" : opts.cupStage === "third_place" ? "third_place" : "playoff",
+        playoffTieId: tieId,
+        playoffLeg: 2,
+        totalLegs: 2,
+        tournamentPlayoff: true,
+      });
+      db.fixtures.push(f1, f2);
+      created.push(f1, f2);
+    } else {
+      const f = createTournamentFixture(ctx, trn, {
+        round: opts.roundNum,
+        date: opts.startDate,
+        slot: idx,
+        home,
+        away,
+        label: legLabelBase,
+        cupStage: opts.cupStage,
+        stageKind: opts.cupStage === "final" ? "final" : opts.cupStage === "third_place" ? "third_place" : "playoff",
+        playoffTieId: tieId,
+        playoffLeg: 1,
+        totalLegs: 1,
+        tournamentPlayoff: true,
+      });
+      db.fixtures.push(f);
+      created.push(f);
+    }
   });
+  return created.length;
+}
+
+function generateSwissNextRound(ctx: CampsTournamentsContext, trn: any, nextRound: number, roundDate: string): number {
+  const db = ctx.getDb();
+  const standings = computeTournamentStandings(ctx, trn, trn.teamIds || []);
+  const orderedIds = standings.map((r: any) => r.id);
+
+  // Track already-played pairings so Swiss avoids repeats whenever mathematically possible
+  const existingFx = (db.fixtures || []).filter(
+    (f: any) => f && f.comp === trn.compId && f.season === ctx.S() && f.cupStage === "swiss"
+  );
+  const playedPairs = new Set<string>();
+  for (const f of existingFx) {
+    playedPairs.add([f.home, f.away].sort().join("|"));
+  }
+
+  let working = [...orderedIds];
+  trn.swissByes ||= {};
+  if (working.length % 2 === 1) {
+    // Pick lowest-ranked team that has fewest byes
+    const byeCandidate = working
+      .slice()
+      .reverse()
+      .sort((a, b) => Number(trn.swissByes[a] || 0) - Number(trn.swissByes[b] || 0))[0];
+    if (byeCandidate) {
+      trn.swissByes[byeCandidate] = Number(trn.swissByes[byeCandidate] || 0) + 1;
+      working = working.filter((id) => id !== byeCandidate);
+    }
+  }
+
+  const pairRecursive = (rem: string[], allowRepeats: boolean): [string, string][] | null => {
+    if (!rem.length) return [];
+    const first = rem[0];
+    for (let i = 1; i < rem.length; i++) {
+      const cand = rem[i];
+      const key = [first, cand].sort().join("|");
+      if (!allowRepeats && playedPairs.has(key)) continue;
+      const rest = rem.slice(1, i).concat(rem.slice(i + 1));
+      const sub = pairRecursive(rest, allowRepeats);
+      if (sub) return [[first, cand], ...sub];
+    }
+    return null;
+  };
+
+  const pairs = pairRecursive(working, false) || pairRecursive(working, true) || [];
+  let created = 0;
+  pairs.forEach(([h, a], idx) => {
+    const swap = (nextRound + idx) % 2 === 1;
+    const fxObj = createTournamentFixture(ctx, trn, {
+      round: nextRound,
+      date: roundDate,
+      slot: idx,
+      home: swap ? a : h,
+      away: swap ? h : a,
+      label: `Швейцарский этап · ${nextRound}-й тур`,
+      cupStage: "swiss",
+      stageKind: "swiss",
+    });
+    db.fixtures.push(fxObj);
+    created++;
+  });
+  return created;
+}
+
+export function advanceSeasonalTournament(ctx: CampsTournamentsContext, compId: string) {
+  const db = ctx.getDb();
+  ensureCampsDb(db);
+  const trn = (db.tournaments || []).find((x: any) => x && (x.compId === compId || "tournament_" + x.id === compId));
+  if (!trn || trn.status === "finished") return;
+
+  const { formatType, formatConfig: cfg } = normalizeTournamentFormatConfig(
+    trn.formatType,
+    trn.formatConfig,
+    (trn.teamIds || []).length || 4
+  );
+  const interval = Math.max(1, Number(trn.matchIntervalDays || 3));
+  const fxList = (db.fixtures || []).filter((f: any) => f && f.comp === trn.compId && f.season === ctx.S());
+  if (!fxList.length) return;
+
+  const maxDate = (list: any[]) =>
+    list.map((f) => String(f.date || "")).filter(Boolean).sort().pop() || trn.startDate;
+  const maxRound = (list: any[]) =>
+    list.reduce((m, f) => Math.max(m, Number(f.round || 0)), 0);
+
+  if (formatType === "round_robin_1" || formatType === "round_robin_2") {
+    if (fxList.every((f: any) => f.status === "done")) {
+      const tb = computeTournamentStandings(ctx, trn);
+      finalizeTournamentAndPayPrizes(ctx, trn, tb[0]?.id || null, tb[1]?.id || null, tb[2]?.id || null);
+      ctx.save();
+    }
+    return;
+  }
+
+  if (formatType === "league_final") {
+    const leagueFx = fxList.filter((f: any) => !f.cupStage || f.cupStage === "league");
+    if (!leagueFx.length || leagueFx.some((f: any) => f.status !== "done")) return;
+    let finalFx = fxList.filter((f: any) => f.cupStage === "final");
+    let thirdFx = fxList.filter((f: any) => f.cupStage === "third_place");
+    if (!finalFx.length) {
+      const tb = computeTournamentStandings(ctx, trn);
+      const nextDate = ctx.addDays(maxDate(leagueFx), interval);
+      const nextR = maxRound(leagueFx) + 1;
+      if (tb.length >= 2) {
+        spawnKnockoutRoundMatches(ctx, trn, {
+          pairs: [[tb[0].id, tb[1].id]],
+          roundNum: nextR,
+          startDate: nextDate,
+          cupStage: "final",
+          stageLabel: "Финал",
+          totalLegs: 1,
+          intervalDays: interval,
+        });
+      }
+      if (cfg.thirdPlaceMatch && tb.length >= 4) {
+        spawnKnockoutRoundMatches(ctx, trn, {
+          pairs: [[tb[2].id, tb[3].id]],
+          roundNum: nextR,
+          startDate: nextDate,
+          cupStage: "third_place",
+          stageLabel: "Матч за 3-е место",
+          totalLegs: 1,
+          intervalDays: interval,
+        });
+      }
+      ctx.save();
+      return;
+    }
+    if (finalFx.every((f: any) => f.status === "done") && (!thirdFx.length || thirdFx.every((f: any) => f.status === "done"))) {
+      const fRes = resolveFixtureOrTieOutcome(fxList, finalFx);
+      const tRes = thirdFx.length ? resolveFixtureOrTieOutcome(fxList, thirdFx) : { winner: null };
+      finalizeTournamentAndPayPrizes(ctx, trn, fRes.winner, fRes.loser, tRes.winner);
+      ctx.save();
+    }
+    return;
+  }
+
+  const advancePlayoffStages = (
+    poList: any[],
+    seedPairsOrQualified: string[] | null,
+    baseRoundStart: number,
+    baseDateStart: string,
+    byesList: string[] = []
+  ) => {
+    const stageOrder = ["r32", "r16", "qf", "sf", "final"];
+    const presentStages = stageOrder.filter((s) => poList.some((f: any) => f.cupStage === s));
+
+    // Spawn initial playoff stage if none exists yet
+    if (!presentStages.length && seedPairsOrQualified && seedPairsOrQualified.length >= 2) {
+      const pairs: [string, string][] = [];
+      for (let i = 0; i + 1 < seedPairsOrQualified.length; i += 2) {
+        pairs.push([seedPairsOrQualified[i], seedPairsOrQualified[i + 1]]);
+      }
+      const meta = knockoutStageMeta(pairs.length + Math.floor(byesList.length / 2));
+      spawnKnockoutRoundMatches(ctx, trn, {
+        pairs,
+        roundNum: baseRoundStart,
+        startDate: baseDateStart,
+        cupStage: meta.cupStage,
+        stageLabel: meta.label,
+        totalLegs: cfg.playoffLegs,
+        intervalDays: interval,
+      });
+      ctx.save();
+      return;
+    }
+
+    if (!presentStages.length) return;
+    const latestStage = presentStages[presentStages.length - 1];
+    const latestFx = poList.filter((f: any) => f.cupStage === latestStage);
+    const thirdFx = poList.filter((f: any) => f.cupStage === "third_place");
+
+    if (latestStage === "final") {
+      if (latestFx.every((f: any) => f.status === "done") && (!thirdFx.length || thirdFx.every((f: any) => f.status === "done"))) {
+        const fRes = resolveFixtureOrTieOutcome(poList, latestFx);
+        let thirdWinner: string | null = null;
+        if (thirdFx.length) {
+          thirdWinner = resolveFixtureOrTieOutcome(poList, thirdFx).winner;
+        } else {
+          const sfFx = poList.filter((f: any) => f.cupStage === "sf");
+          if (sfFx.length) {
+            const tbAll = computeTournamentStandings(ctx, trn);
+            const sfLosers = [...new Set(sfFx.map((f: any) => f.playoffTieId))]
+              .map((tid) => resolveFixtureOrTieOutcome(poList, sfFx.filter((x: any) => x.playoffTieId === tid)).loser)
+              .filter(Boolean) as string[];
+            sfLosers.sort((a, b) => (tbAll.find((r: any) => r.id === a)?.pos || 99) - (tbAll.find((r: any) => r.id === b)?.pos || 99));
+            thirdWinner = sfLosers[0] || null;
+          }
+        }
+        finalizeTournamentAndPayPrizes(ctx, trn, fRes.winner, fRes.loser, thirdWinner);
+        ctx.save();
+      }
+      return;
+    }
+
+    if (latestFx.some((f: any) => f.status !== "done")) return;
+
+    const tieIds = [...new Set(latestFx.map((f: any) => f.playoffTieId))];
+    const winners: string[] = [];
+    const losers: string[] = [];
+    for (const tid of tieIds) {
+      const tieFx = latestFx.filter((f: any) => f.playoffTieId === tid);
+      const res = resolveFixtureOrTieOutcome(latestFx, tieFx);
+      if (res.winner) winners.push(res.winner);
+      if (res.loser) losers.push(res.loser);
+    }
+
+    const roundParticipants = presentStages.length === 1 && byesList.length ? [...byesList, ...winners] : winners;
+    if (roundParticipants.length < 2) {
+      if (roundParticipants.length === 1) {
+        finalizeTournamentAndPayPrizes(ctx, trn, roundParticipants[0], losers[0] || null, null);
+        ctx.save();
+      }
+      return;
+    }
+
+    const nextPairs: [string, string][] = [];
+    for (let i = 0; i + 1 < roundParticipants.length; i += 2) {
+      nextPairs.push([roundParticipants[i], roundParticipants[i + 1]]);
+    }
+    const nextMeta = knockoutStageMeta(nextPairs.length);
+    const nextDate = ctx.addDays(maxDate(latestFx), interval);
+    const nextR = maxRound(latestFx) + 1;
+
+    spawnKnockoutRoundMatches(ctx, trn, {
+      pairs: nextPairs,
+      roundNum: nextR,
+      startDate: nextDate,
+      cupStage: nextMeta.cupStage,
+      stageLabel: nextMeta.label,
+      totalLegs: cfg.playoffLegs,
+      intervalDays: interval,
+    });
+
+    if (nextMeta.cupStage === "final" && cfg.thirdPlaceMatch && losers.length >= 2 && !thirdFx.length) {
+      spawnKnockoutRoundMatches(ctx, trn, {
+        pairs: [[losers[0], losers[1]]],
+        roundNum: nextR,
+        startDate: nextDate,
+        cupStage: "third_place",
+        stageLabel: "Матч за 3-е место",
+        totalLegs: 1,
+        intervalDays: interval,
+      });
+    }
+    ctx.save();
+  };
+
+  if (formatType === "groups_playoff") {
+    const groupFx = fxList.filter((f: any) => f.cupStage === "group");
+    if (!groupFx.length || groupFx.some((f: any) => f.status !== "done")) return;
+    const poFx = fxList.filter((f: any) => ["r32", "r16", "qf", "sf", "final", "third_place"].includes(String(f.cupStage || "")));
+    if (!poFx.length) {
+      const gTables = computeTournamentGroupTables(ctx, trn);
+      let seededPairsFlat: string[] = [];
+      if (gTables.length === 2 && cfg.advancePerGroup === 2 && gTables[0].rows.length >= 2 && gTables[1].rows.length >= 2) {
+        // 1A vs 2B, 1B vs 2A
+        seededPairsFlat = [gTables[0].rows[0].id, gTables[1].rows[1].id, gTables[1].rows[0].id, gTables[0].rows[1].id];
+      } else if (gTables.length === 4 && cfg.advancePerGroup === 2 && gTables.every((g: any) => g.rows.length >= 2)) {
+        // 1A vs 2B, 1C vs 2D, 1B vs 2A, 1D vs 2C
+        seededPairsFlat = [
+          gTables[0].rows[0].id, gTables[1].rows[1].id,
+          gTables[2].rows[0].id, gTables[3].rows[1].id,
+          gTables[1].rows[0].id, gTables[0].rows[1].id,
+          gTables[3].rows[0].id, gTables[2].rows[1].id,
+        ];
+      } else {
+        const direct: any[] = [];
+        const extras: any[] = [];
+        gTables.forEach((g: any) => {
+          g.rows.forEach((r: any, idx: number) => {
+            if (idx < cfg.advancePerGroup) direct.push({ ...r, gIdx: idx });
+            else extras.push(r);
+          });
+        });
+        let targetCount = direct.length;
+        if (targetCount === 3) targetCount = 4;
+        else if (targetCount > 4 && targetCount < 8) targetCount = 8;
+        if (targetCount > direct.length) {
+          extras.sort((a, b) => b.pts - a.pts || b.gd - a.gd || b.gf - a.gf);
+          direct.push(...extras.slice(0, targetCount - direct.length));
+        }
+        const nQ = direct.length;
+        for (let i = 0; i < Math.floor(nQ / 2); i++) {
+          seededPairsFlat.push(direct[i].id, direct[nQ - 1 - i].id);
+        }
+      }
+      advancePlayoffStages([], seededPairsFlat, maxRound(groupFx) + 1, ctx.addDays(maxDate(groupFx), interval));
+      return;
+    }
+    advancePlayoffStages(poFx, null, maxRound(poFx) + 1, ctx.addDays(maxDate(poFx), interval));
+    return;
+  }
+
+  if (formatType === "knockout") {
+    const byes = Array.isArray(trn.knockoutByes) ? trn.knockoutByes : [];
+    advancePlayoffStages(fxList, null, maxRound(fxList) + 1, ctx.addDays(maxDate(fxList), interval), byes);
+    return;
+  }
+
+  if (formatType === "swiss") {
+    const swissFx = fxList.filter((f: any) => f.cupStage === "swiss");
+    const poFx = fxList.filter((f: any) => ["r32", "r16", "qf", "sf", "final", "third_place"].includes(String(f.cupStage || "")));
+    if (poFx.length) {
+      advancePlayoffStages(poFx, null, maxRound(poFx) + 1, ctx.addDays(maxDate(poFx), interval));
+      return;
+    }
+    if (!swissFx.length || swissFx.some((f: any) => f.status !== "done")) return;
+    const curRound = maxRound(swissFx);
+    if (curRound < cfg.swissRounds) {
+      generateSwissNextRound(ctx, trn, curRound + 1, ctx.addDays(maxDate(swissFx), interval));
+      ctx.save();
+      return;
+    }
+    const tb = computeTournamentStandings(ctx, trn);
+    if (cfg.swissPlayoffTop > 0 && tb.length >= 2) {
+      const topN = Math.min(cfg.swissPlayoffTop, tb.length >= 8 ? 8 : tb.length >= 4 ? 4 : 2);
+      const sliced = tb.slice(0, topN);
+      const seededFlat: string[] = [];
+      for (let i = 0; i < Math.floor(sliced.length / 2); i++) {
+        seededFlat.push(sliced[i].id, sliced[sliced.length - 1 - i].id);
+      }
+      advancePlayoffStages([], seededFlat, curRound + 1, ctx.addDays(maxDate(swissFx), interval));
+      return;
+    }
+    finalizeTournamentAndPayPrizes(ctx, trn, tb[0]?.id || null, tb[1]?.id || null, tb[2]?.id || null);
+    ctx.save();
+  }
+}
+
+export function generateTournamentSchedule(ctx: CampsTournamentsContext, trn: any) {
+  const db = ctx.getDb();
+  const acceptedIds = Object.values(trn.invitations || {})
+    .filter((x: any) => x && x.status === "accepted" && ctx.team(x.teamId))
+    .map((x: any) => x.teamId);
+  trn.teamIds = acceptedIds;
+
+  const { formatType, formatTitle, formatConfig: cfg } = normalizeTournamentFormatConfig(
+    trn.formatType,
+    trn.formatConfig,
+    acceptedIds.length
+  );
+  trn.formatType = formatType;
+  trn.formatTitle = formatTitle;
+  trn.formatConfig = cfg;
+
+  const formatMeta = TOURNAMENT_FORMATS.find((f) => f.id === formatType)!;
+  if (acceptedIds.length < formatMeta.minTeams) {
+    throw new Error(`Для формата «${formatMeta.title}» нужно минимум ${formatMeta.minTeams} подтвердившие участие команды`);
+  }
+
+  // Remove previous scheduled fixtures of this tournament if regenerating
+  db.fixtures = (db.fixtures || []).filter((f: any) => !(f.comp === trn.compId && f.status === "scheduled"));
+  trn.championId = null;
+  trn.runnerUpId = null;
+  trn.thirdPlaceId = null;
+  trn.prizesPaid = false;
+  trn.groups = [];
+  trn.knockoutByes = [];
+  trn.swissByes = {};
+
+  const interval = Math.max(1, Number(trn.matchIntervalDays || 3));
+  let createdCount = 0;
+
+  if (formatType === "round_robin_1" || formatType === "round_robin_2" || formatType === "league_final") {
+    const legs: 1 | 2 = formatType === "round_robin_2" ? 2 : 1;
+    const rounds = buildRoundRobinPairs(acceptedIds, legs, ctx.shuffle);
+    rounds.forEach((pairs, rIdx) => {
+      const matchDate = ctx.addDays(trn.startDate, rIdx * interval);
+      pairs.forEach(([home, away], slot) => {
+        const fxObj = createTournamentFixture(ctx, trn, {
+          round: rIdx + 1,
+          date: matchDate,
+          slot,
+          home,
+          away,
+          label: `${rIdx + 1}-й тур`,
+          cupStage: "league",
+          stageKind: "league",
+        });
+        db.fixtures.push(fxObj);
+        createdCount++;
+      });
+    });
+  } else if (formatType === "groups_playoff") {
+    const gc = Math.max(1, Math.min(cfg.groupCount, Math.floor(acceptedIds.length / 2)));
+    const shuffled = ctx.shuffle([...acceptedIds], Math.random);
+    const groupLetters = ["A", "B", "C", "D"];
+    const groups: { id: string; name: string; teamIds: string[] }[] = Array.from({ length: gc }, (_, idx) => ({
+      id: groupLetters[idx] || String(idx + 1),
+      name: `Группа ${groupLetters[idx] || idx + 1}`,
+      teamIds: [],
+    }));
+    shuffled.forEach((tid, idx) => {
+      groups[idx % gc].teamIds.push(tid);
+    });
+    trn.groups = groups;
+
+    groups.forEach((g) => {
+      const gRounds = buildRoundRobinPairs(g.teamIds, cfg.groupLegs, ctx.shuffle);
+      gRounds.forEach((pairs, rIdx) => {
+        const matchDate = ctx.addDays(trn.startDate, rIdx * interval);
+        pairs.forEach(([home, away], slot) => {
+          const fxObj = createTournamentFixture(ctx, trn, {
+            round: rIdx + 1,
+            date: matchDate,
+            slot,
+            home,
+            away,
+            label: `${g.name} · ${rIdx + 1}-й тур`,
+            cupStage: "group",
+            stageKind: "group",
+            groupId: g.id,
+          });
+          db.fixtures.push(fxObj);
+          createdCount++;
+        });
+      });
+    });
+  } else if (formatType === "knockout") {
+    const shuffled = ctx.shuffle([...acceptedIds], Math.random);
+    let bracketSize = 2;
+    while (bracketSize < shuffled.length) bracketSize *= 2;
+    const byeCount = bracketSize - shuffled.length;
+    const byes = shuffled.slice(0, byeCount);
+    const active = shuffled.slice(byeCount);
+    trn.knockoutByes = byes;
+
+    const pairs: [string, string][] = [];
+    for (let i = 0; i + 1 < active.length; i += 2) {
+      pairs.push([active[i], active[i + 1]]);
+    }
+    const meta = knockoutStageMeta(bracketSize / 2);
+    createdCount += spawnKnockoutRoundMatches(ctx, trn, {
+      pairs,
+      roundNum: 1,
+      startDate: trn.startDate,
+      cupStage: meta.cupStage,
+      stageLabel: meta.label,
+      totalLegs: cfg.playoffLegs,
+      intervalDays: interval,
+    });
+  } else if (formatType === "swiss") {
+    createdCount += generateSwissNextRound(ctx, trn, 1, trn.startDate);
+  }
+
   trn.status = "scheduled";
   return createdCount;
 }
@@ -1593,11 +2634,15 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
           .map((x: any) => ({ id: x.teamId, name: ctx.tn(x.teamId), logo: ctx.teamLogo(x.teamId) }));
         const pendingTeamsCount = Object.values(trn.invitations || {}).filter((x: any) => x?.status === "pending").length;
         const declinedTeamsCount = Object.values(trn.invitations || {}).filter((x: any) => x?.status === "declined").length;
+        const normFmt = normalizeTournamentFormatConfig(trn.formatType, trn.formatConfig, (trn.teamIds || []).length || 2);
         return {
           id: trn.id,
           compId: trn.compId,
           name: trn.name,
           pauseType: trn.pauseType,
+          formatType: normFmt.formatType,
+          formatTitle: normFmt.formatTitle,
+          formatConfig: normFmt.formatConfig,
           country: trn.country,
           city: trn.city,
           stadium: trn.stadium || `${trn.city} Арена`,
@@ -2023,11 +3068,32 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
       ensureCampsDb(db);
       const trn = (db.tournaments || []).find((x: any) => x.id === req.params.id);
       if (!trn) return ctx.fail(res, "Турнир не найден", 404);
+      if (req.body?.formatType) {
+        const norm = normalizeTournamentFormatConfig(req.body.formatType, req.body.formatConfig, (trn.teamIds || []).length || 2);
+        trn.formatType = norm.formatType;
+        trn.formatTitle = norm.formatTitle;
+        trn.formatConfig = norm.formatConfig;
+      }
       const count = generateTournamentSchedule(ctx, trn);
       ctx.save();
       res.json({ ok: 1, tournament: trn, matchesCreated: count });
     } catch (err: any) {
       return ctx.fail(res, err?.message || "Ошибка генерации расписания турнира", 400);
+    }
+  });
+
+  // Admin: manually advance next playoff/swiss stage if needed
+  app.post("/api/admin/tournament/:id/advance", ctx.admin, (req: any, res: Response) => {
+    try {
+      const db = ctx.getDb();
+      ensureCampsDb(db);
+      const trn = (db.tournaments || []).find((x: any) => x.id === req.params.id);
+      if (!trn) return ctx.fail(res, "Турнир не найден", 404);
+      advanceSeasonalTournament(ctx, trn.compId);
+      ctx.save();
+      res.json({ ok: 1, tournament: trn });
+    } catch (err: any) {
+      return ctx.fail(res, err?.message || "Ошибка перехода к следующему этапу", 400);
     }
   });
 
