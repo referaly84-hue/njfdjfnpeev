@@ -12,7 +12,15 @@ export type CampHotelTier = "sport_3" | "business_4" | "resort_5" | "elite_villa
 export type CampPitchTier = "standard_pitch" | "pro_complex" | "elite_center";
 export type CampCateringTier = "sport_buffet" | "club_chef";
 export type CampMedicalTier = "standard_med" | "physio_pro" | "cryo_altitude";
-export type CampFocusId = "fitness" | "tactics" | "recovery" | "acclimatization";
+export type CampFocusId = "fitness" | "tactics" | "recovery" | "acclimatization" | "custom";
+
+const CAMP_FOCUS_LABELS: Record<CampFocusId, string> = {
+  fitness: "Фундамент физики и выносливости",
+  tactics: "Тактика, прессинг и игровые связки",
+  recovery: "Восстановление и реабилитация",
+  acclimatization: "Акклиматизация / среднегорье",
+  custom: "Своё направление",
+};
 
 export interface CampDestinationPreset {
   id: string;
@@ -62,6 +70,8 @@ export interface TrainingCampRecord {
   cateringTier: CampCateringTier;
   medicalTier: CampMedicalTier;
   focus: CampFocusId;
+  customFocus?: string;
+  focusLabel?: string;
   playerIds: string[];
   excludedPlayers: { id: string; reason: string }[];
   staffCount: number;
@@ -908,8 +918,22 @@ export function resolveWorldLocation(input: {
       };
     }
   }
-  const cityRaw = String(input.city || "").trim();
-  const countryRaw = String(input.country || "").trim();
+  let cityRaw = String(input.city || "").trim();
+  let countryRaw = String(input.country || "").trim();
+  if (!countryRaw && cityRaw.includes(",")) {
+    const parts = cityRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      const firstIsCountry = !!COUNTRY_GEO_FALLBACKS[parts[0].toLowerCase()] ||
+        Object.keys(COUNTRY_GEO_FALLBACKS).some((k) => parts[0].toLowerCase().includes(k));
+      if (firstIsCountry) {
+        countryRaw = parts[0];
+        cityRaw = parts.slice(1).join(", ");
+      } else {
+        countryRaw = parts[parts.length - 1];
+        cityRaw = parts.slice(0, -1).join(", ");
+      }
+    }
+  }
   const byCity = cityRaw
     ? CAMP_DESTINATIONS.find(
         (d) =>
@@ -932,7 +956,7 @@ export function resolveWorldLocation(input: {
       isCustomPlace: false,
     };
   }
-  const cLower = countryRaw.toLowerCase();
+  const cLower = (countryRaw || cityRaw).toLowerCase();
   const cKnown =
     COUNTRY_GEO_FALLBACKS[cLower] ||
     Object.entries(COUNTRY_GEO_FALLBACKS).find(([k]) => cLower.includes(k))?.[1];
@@ -958,7 +982,8 @@ export function resolveWorldLocation(input: {
     lat = Number((base.lat + ((Math.abs(hash) % 50) - 25) * 0.06).toFixed(2));
     lon = Number((base.lon + ((Math.abs(hash >> 4) % 50) - 25) * 0.08).toFixed(2));
   }
-  const finalCountry = countryRaw || (homeMatch ? "Россия" : "Зарубежье");
+  const cityMatchedCountry = !countryRaw && !!cKnown && !homeMatch;
+  const finalCountry = countryRaw || (homeMatch ? "Россия" : cityMatchedCountry ? cityRaw : "Зарубежье");
   const domestic = !!base.domestic || finalCountry.toLowerCase() === "россия";
   return {
     preset: null,
@@ -1211,9 +1236,21 @@ export function quoteTrainingCamp(
   const medicalTier: CampMedicalTier = ["standard_med", "physio_pro", "cryo_altitude"].includes(rawBody?.medicalTier)
     ? rawBody.medicalTier
     : "physio_pro";
-  const focus: CampFocusId = ["fitness", "tactics", "recovery", "acclimatization"].includes(rawBody?.focus)
-    ? rawBody.focus
-    : "fitness";
+  const presetFocusList: CampFocusId[] = ["fitness", "tactics", "recovery", "acclimatization"];
+  const rawFocus = String(rawBody?.focus || "").trim();
+  const rawCustomFocus = ctx.cleanTxt(rawBody?.customFocus || "", 90);
+  let focus: CampFocusId = "fitness";
+  let customFocus = "";
+  if (rawFocus === "custom") {
+    focus = "custom";
+    customFocus = rawCustomFocus;
+  } else if (presetFocusList.includes(rawFocus as CampFocusId)) {
+    focus = rawFocus as CampFocusId;
+  } else if (rawFocus) {
+    focus = "custom";
+    customFocus = ctx.cleanTxt(rawFocus, 90);
+  }
+  const focusLabel = focus === "custom" ? (customFocus || CAMP_FOCUS_LABELS.custom) : CAMP_FOCUS_LABELS[focus];
   const campType: CampSeasonType = rawBody?.campType === "summer" ? "summer" : "winter";
 
   const pitchDailyRate =
@@ -1275,6 +1312,8 @@ export function quoteTrainingCamp(
     cateringTier,
     medicalTier,
     focus,
+    customFocus,
+    focusLabel,
     playerIds,
     excludedPlayers,
     staffCount,
@@ -1436,7 +1475,7 @@ export function getPlayerCampMatchBonus(db: any, tid: string, pid: string, match
   const c = relevant[0];
   let bonus = 4;
   let rec = 0.6;
-  if (c.focus === "fitness" || c.focus === "acclimatization") {
+  if (c.focus === "fitness" || c.focus === "acclimatization" || c.focus === "custom") {
     bonus += 3;
     rec += 0.5;
   } else if (c.focus === "recovery") {
@@ -1457,11 +1496,12 @@ export function getPlayerCampMatchBonus(db: any, tid: string, pid: string, match
   const decay = sinceEnd <= 14 ? 1 : sinceEnd <= 35 ? 0.75 : 0.45;
   const energyBonus = Math.round(bonus * decay);
   const recoveryBoost = Number((rec * decay).toFixed(2));
+  const fLabel = c.customFocus ? ` (${c.customFocus})` : "";
   return {
     onCamp: true,
     energyBonus,
     recoveryBoost,
-    summary: `Прошёл сборы в г. ${c.city} (${c.startDate}–${c.endDate})`,
+    summary: `Прошёл сборы в г. ${c.city}${fLabel} (${c.startDate}–${c.endDate})`,
   };
 }
 
@@ -2717,6 +2757,9 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
       if (!t) return ctx.fail(res, "Клуб не найден", 404);
 
       const q = quoteTrainingCamp(ctx, tid, req.body || {});
+      if (q.focus === "custom" && !q.customFocus) {
+        return ctx.fail(res, "Напишите своё направление сборов (например: Отработка стандартов и прессинга)", 400);
+      }
       const gDate = ctx.getCurrentGameDate();
 
       // Prevent overlapping non-cancelled camps for the same team (multiple sequential camps are encouraged!)
@@ -2778,6 +2821,8 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
         cateringTier: q.cateringTier,
         medicalTier: q.medicalTier,
         focus: q.focus,
+        customFocus: q.customFocus || undefined,
+        focusLabel: q.focusLabel,
         playerIds: q.playerIds,
         excludedPlayers: q.excludedPlayers,
         staffCount: q.staffCount,
@@ -2802,7 +2847,7 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
         newBudget: t.budget,
         type: "training_camp",
         typeLabel: seasonLabel,
-        description: `${seasonLabel} в г. ${q.city} (${q.country}), ${q.nights} ноч. (${q.startDate}—${q.endDate}), отель «${q.hotelName}», состав ${q.playerIds.length} игр. + ${q.staffCount} шт.: -€${q.totalCost.toLocaleString("ru-RU")}`,
+        description: `${seasonLabel} в г. ${q.city} (${q.country}), ${q.nights} ноч. (${q.startDate}—${q.endDate}), отель «${q.hotelName}», направление: «${q.focusLabel}», состав ${q.playerIds.length} игр. + ${q.staffCount} шт.: -€${q.totalCost.toLocaleString("ru-RU")}`,
         date: nowIso,
       });
 

@@ -245,6 +245,7 @@ const FOCUS_LABELS: Record<string, string> = {
   tactics: "Тактика, прессинг и игровые связки",
   recovery: "Восстановление и реабилитация",
   acclimatization: "Акклиматизация / среднегорье",
+  custom: "Своё направление",
 };
 
 const CAMP_STATUS_LABELS: Record<string, { text: string; color: string }> = {
@@ -383,6 +384,7 @@ async function renderClubCampsTab(
     cateringTier: "sport_buffet",
     medicalTier: "physio_pro",
     focus: "fitness",
+    customFocus: "",
     staffCount: Number(data.staffCount || 8),
     title: "",
     note: "",
@@ -521,7 +523,7 @@ async function renderClubCampsTab(
                         📍 ${esc(c.country)}, г. ${esc(c.city)} (~${Number(c.distKm || 0).toLocaleString("ru-RU")} км от г. ${esc(c.originCity)}) · 🏨 ${esc(c.hotelName)}
                       </div>
                       <div class="small" style="margin-top:4px;color:var(--ink)">
-                        Фокус: <b>${esc(FOCUS_LABELS[c.focus] || c.focus)}</b> · Делегация: <b>${c.playerIds?.length || 0}</b> игроков + <b>${c.staffCount}</b> штаб · Стоимость: <b>${fmtEur(c.totalCost)}</b>
+                        Направление: <b>${esc(c.focusLabel || c.customFocus || FOCUS_LABELS[c.focus] || c.focus)}</b> · Делегация: <b>${c.playerIds?.length || 0}</b> игроков + <b>${c.staffCount}</b> штаб · Стоимость: <b>${fmtEur(c.totalCost)}</b>
                         ${c.refundedAmount ? ` · Возврат: <b style="color:#15803d">+${fmtEur(c.refundedAmount)}</b>` : ""}
                       </div>
                       <div class="small muted" style="margin-top:6px;line-height:1.45">
@@ -557,7 +559,7 @@ async function renderClubCampsTab(
                 <b style="font-size:14px">1. Место проведения сборов</b>
                 <div class="cmp-seg" id="cmp_place_mode_seg">
                   <button type="button" data-place-mode="preset" class="on">Базы мира (${destinations.length})</button>
-                  <button type="button" data-place-mode="custom">Своё место на Земле</button>
+                  <button type="button" data-place-mode="custom">Своё место / направление</button>
                 </div>
               </div>
 
@@ -577,15 +579,15 @@ async function renderClubCampsTab(
               </div>
 
               <div id="cmp_custom_box" style="display:none;background:#f8fbf9;border:1px solid var(--line);border-radius:8px;padding:12px">
-                <div class="small muted" style="margin-bottom:8px">Укажите абсолютно любую страну и город на планете — перелёт, расстояние и отели рассчитаются автоматически.</div>
+                <div class="small muted" style="margin-bottom:8px">Укажите любую страну и город на планете (можно вписать только город или «Страна, город») — перелёт, дистанция и отели рассчитаются автоматически.</div>
                 <div class="cmp-grid-2" style="gap:8px">
                   <div>
                     <label class="small muted">Страна</label>
                     <input id="cmp_custom_country" value="${esc(state.customCountry)}" placeholder="Напр. Аргентина, Марокко, Таиланд">
                   </div>
                   <div>
-                    <label class="small muted">Город / локация</label>
-                    <input id="cmp_custom_city" value="${esc(state.customCity)}" placeholder="Напр. Буэнос-Айрес, Касабланка">
+                    <label class="small muted">Город / локация / направление</label>
+                    <input id="cmp_custom_city" value="${esc(state.customCity)}" placeholder="Напр. Буэнос-Айрес или Испания, Марбелья">
                   </div>
                 </div>
                 <div style="margin-top:8px">
@@ -625,13 +627,15 @@ async function renderClubCampsTab(
               </div>
               <div class="cmp-grid-2" style="gap:8px;margin-top:8px">
                 <div>
-                  <label class="small muted">Направленность сборов</label>
+                  <label class="small muted">Направление сборов</label>
                   <select id="cmp_focus">
                     <option value="fitness">Фундамент физики и выносливости</option>
                     <option value="tactics">Тактика, прессинг и связки</option>
                     <option value="recovery">Восстановление и реабилитация</option>
                     <option value="acclimatization">Акклиматизация / среднегорье</option>
+                    <option value="custom">Своё направление (написать)...</option>
                   </select>
+                  <input id="cmp_custom_focus" value="${esc(state.customFocus)}" placeholder="Напр. Стандарты, прессинг и сыгранность новичков" style="display:none;margin-top:6px">
                 </div>
                 <div>
                   <label class="small muted">Название (необязательно)</label>
@@ -810,6 +814,7 @@ async function renderClubCampsTab(
           cateringTier: state.cateringTier,
           medicalTier: state.medicalTier,
           focus: state.focus,
+          customFocus: state.focus === "custom" ? state.customFocus : "",
           staffCount: state.staffCount,
           playerIds: [...state.selectedPlayerIds],
         };
@@ -880,13 +885,14 @@ async function renderClubCampsTab(
     const curBudget = Number(teamInfo.budget || 0);
     const afterBudget = curBudget - q.totalCost;
     const enough = afterBudget >= 0;
-    bookBtn.disabled = !enough;
+    const needsCustomFocus = state.focus === "custom" && !state.customFocus.trim();
+    bookBtn.disabled = !enough || needsCustomFocus;
 
     ledgerBox.innerHTML = `
       <div style="font-weight:700;font-size:14px;color:var(--deep)">
         Смета: ${esc(q.city)}, ${esc(q.country)} · ${q.nights} ноч. · ${q.playerIds.length} игр. + ${q.staffCount} штаб (${q.totalPeople} чел.)
       </div>
-      <div class="small muted">Дистанция от г. ${esc(q.originCity)}: ~${Number(q.distKm).toLocaleString("ru-RU")} км · Разница во времени: ${q.timezoneShiftH} ч</div>
+      <div class="small muted">Дистанция от г. ${esc(q.originCity)}: ~${Number(q.distKm).toLocaleString("ru-RU")} км · Разница во времени: ${q.timezoneShiftH} ч · Направление: <b>${esc(q.focusLabel || FOCUS_LABELS[q.focus] || q.focus)}</b></div>
       <div class="cmp-ledger-row"><span>Дорога / перелёт (туда-обратно)</span><b>${fmtEur(q.breakdown.transportCost)}</b></div>
       <div class="cmp-ledger-row"><span>Отель «${esc(q.hotelName)}»</span><b>${fmtEur(q.breakdown.hotelCost)}</b></div>
       <div class="cmp-ledger-row"><span>Аренда полей и инфраструктуры</span><b>${fmtEur(q.breakdown.pitchCost)}</b></div>
@@ -894,6 +900,7 @@ async function renderClubCampsTab(
       <div class="cmp-ledger-row"><span>Медицина и восстановление</span><b>${fmtEur(q.breakdown.medicalCost)}</b></div>
       <div class="cmp-ledger-row"><span>Автобусы на месте</span><b>${fmtEur(q.breakdown.localTransferCost)}</b></div>
       <div class="cmp-ledger-total"><span>Итого к оплате</span><span>${fmtEur(q.totalCost)}</span></div>
+      ${needsCustomFocus ? `<div class="small" style="color:#b45309;font-weight:600">Введите своё направление сборов в поле слева, чтобы завершить бронирование.</div>` : ""}
       <div class="small" style="color:${enough ? "#15803d" : "#b91c1c"};font-weight:600">
         ${enough ? `Остаток бюджета после оплаты: ${fmtEur(afterBudget)}` : `Недостаточно средств! Не хватает ${fmtEur(Math.abs(afterBudget))}`}
       </div>
@@ -961,10 +968,21 @@ async function renderClubCampsTab(
     };
   });
 
+  const customFocusInp = cb.querySelector("#cmp_custom_focus") as HTMLInputElement;
   (cb.querySelector("#cmp_focus") as HTMLSelectElement).onchange = (ev) => {
     state.focus = (ev.target as HTMLSelectElement).value;
+    if (customFocusInp) {
+      customFocusInp.style.display = state.focus === "custom" ? "" : "none";
+      if (state.focus === "custom") customFocusInp.focus();
+    }
     refreshQuote();
   };
+  if (customFocusInp) {
+    customFocusInp.oninput = (ev) => {
+      state.customFocus = (ev.target as HTMLInputElement).value;
+      refreshQuote();
+    };
+  }
   (cb.querySelector("#cmp_title") as HTMLInputElement).oninput = (ev) => {
     state.title = (ev.target as HTMLInputElement).value;
   };
@@ -1034,6 +1052,7 @@ async function renderClubCampsTab(
             cateringTier: state.cateringTier,
             medicalTier: state.medicalTier,
             focus: state.focus,
+            customFocus: state.focus === "custom" ? state.customFocus : "",
             staffCount: state.staffCount,
             title: state.title,
             playerIds: [...state.selectedPlayerIds],
